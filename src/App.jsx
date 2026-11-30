@@ -48,6 +48,8 @@ import RNCEditar from './pages/RNC/editar/RNCEditar';
 import RNCTags from './pages/RNC/tags/RNCTags';
 import RNCPlano from './pages/RNC/plano/RNCPlano';
 import RNCRelatorio from './pages/RNC/relatorio/RNCRelatoiro';
+import RNCConcluir from './pages/RNC/concluir/RNCConcluir';
+import RNCGerenciar from './pages/RNC/gerenciar/RNCGerenciar';
 
 
 import CUCHome from './pages/CUC/CUCHome';
@@ -162,6 +164,7 @@ function App() {
 
         <Route path="/rnc/editar/:id" element={<RNCEditar />} />
         <Route path="/rnc/relatorios" element={<RNCRelatorio />} />
+        <Route path="/rnc/concluir" element={<RNCConcluir />} />
 
         <Route
           path="/rnc/plano-acao"
@@ -186,6 +189,15 @@ function App() {
           element={
             <RNCProtectedRoute allowedLevels={['admin']}>
               <RNCPlaceholder title="Gerenciamento de Usuários" />
+            </RNCProtectedRoute>
+          }
+        />
+
+        <Route
+          path="/rnc/gerenciar-rnc"
+          element={
+            <RNCProtectedRoute allowedLevels={['admin']}>
+              <RNCGerenciar />
             </RNCProtectedRoute>
           }
         />

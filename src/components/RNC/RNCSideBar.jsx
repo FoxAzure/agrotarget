@@ -12,6 +12,7 @@ const RNCSideBar = ({ isOpen, onClose }) => {
     { label: 'RNC - Não Conformidade', path: '/rnc', visible: true },
     { label: 'Relatórios', path: '/rnc/relatorios', visible: Boolean(user) },
     { label: 'Acompanhamento', path: '/rnc/acompanhamento', visible: Boolean(user) },
+    { label: 'Gerenciar RNCs', path: '/rnc/gerenciar-rnc', visible: isAdmin },
     { label: 'Gerenciar Usuários', path: '/rnc/usuarios', visible: isAdmin },
     { label: 'Gerenciar Áreas', path: '/rnc/areas', visible: isAdmin },
     { label: 'Gerenciar Tags', path: '/rnc/tags', visible: isAdmin },
