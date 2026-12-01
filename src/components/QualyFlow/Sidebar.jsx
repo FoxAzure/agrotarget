@@ -39,6 +39,13 @@ const Sidebar = ({ isOpen, onClose }) => {
       ]
     },
     {
+      title: "IUP",
+      items: [
+        { label: "IUP - Layers HEMAV", path: "/qualyflow/iup"},
+      ]
+
+    },
+    {
       title: "Colheita",
       items: [
         { label: "Perdas Mecanizada", path: "/qualyflow/perdasmec" },

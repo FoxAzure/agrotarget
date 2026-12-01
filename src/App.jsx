@@ -20,6 +20,7 @@ import PreparoDetail from './pages/QualyFlow/details/PreparoDetail';
 import PlantioMecDetail from './pages/QualyFlow/details/PlantioMecDetail';
 import TimelineHome from './pages/QualyFlow/timeline/TimelineHome';
 import DashboardHome from './pages/QualyFlow/dashboard/DashboardHome';
+import IUPDetail from './pages/QualyFlow/details/IUPDetail';
 
 import COACenterHome from './pages/COACenter/COACenterHome';
 import ResumoDetail from './pages/COACenter/details/ResumoDetail';
@@ -138,6 +139,7 @@ function App() {
         <Route path="/qualyflow/dashboard" element={<DashboardHome />} />
         <Route path="/qualyflow/timeline" element={<TimelineHome />} />
         <Route path="/qualyflow/equipe" element={<EquipeHome />} />
+        <Route path="/qualyflow/iup" element={<IUPDetail/>} />
 
         <Route path="/coacenter" element={<COACenterHome />} />
         <Route path="/coacenter/resumo" element={<ResumoDetail />} />
