@@ -18,10 +18,12 @@ import DashCB from './DashCB';
 import DashRankingMec from './DashRankingMec';
 import DashPerdasFrente from './DashPerdasFrente';
 import DashHidroroll from './DashHidroroll';
+import DashIUP from './DashIUP';
 
 // Lista de Módulos Disponíveis (Fácil de escalar)
 const DASH_MODULES = [
   { id: 'cuc', name: 'Irrigação: CUC', component: <DashCUC /> },
+  { id: 'iup', name: 'IUP: Campos', component: <DashIUP /> },
   { id: 'hidroroll', name: 'Irrigação: Hidroroll', component: <DashHidroroll /> },
   { id: 'perdasmec', name: 'Perda Colheita Mecanizada', component: <DashPerdasMec /> },
   { id: 'rakingmec', name: 'Ranking Colhedoras', component: <DashRankingMec /> },
