@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { supabase } from '../../../lib/supabaseClient';
 import { useRNCAuth } from '../../../lib/RNCAuthContext';
@@ -6,46 +6,38 @@ import RNCHeader from '../../../components/RNC/RNCHeader';
 import RNCSideBar from '../../../components/RNC/RNCSideBar';
 import './RNCGerenciar.css';
 
+const STATUS = {
+  PENDENTE: 'PENDENTE',
+  ANDAMENTO: 'ANDAMENTO',
+  ATRASADO: 'ATRASADO',
+  CONCLUIDO: 'CONCLUIDO',
+  CONCLUIDO_ATRASO: 'CONCLUIDO_ATRASO',
+};
+
 const STATUS_LABELS = {
-  PENDENTE: 'Pendente',
-  ANDAMENTO: 'Andamento',
-  CONCLUIDO: 'Concluído',
-  CONCLUIDO_ATRASO: 'Concluído com atraso',
-  ATRASADO: 'Atrasado',
+  PENDENTE: 'PENDENTE',
+  ANDAMENTO: 'EM ANDAMENTO',
+  ATRASADO: 'ATRASADO',
+  CONCLUIDO: 'CONCLUÍDO',
+  CONCLUIDO_ATRASO: 'CONCLUÍDO COM ATRASO',
 };
 
-const EMPTY_RNC_FORM = {
-  cod_campo: '',
-  campo: '',
-  data_ocorrencia: '',
-  id_area: '',
-  area: '',
-  desc_rnc: '',
-  responsavel: '',
-};
-
-const EMPTY_PLAN_FORM = {
-  desc_causa: '',
-  desc_acao: '',
-  dt_prazo: '',
-  responsavel: '',
-};
-
-const EMPTY_CONCLUSION_FORM = {
-  desc_conclusao: '',
-  dt_conclusao: '',
-};
+const CLOSED_STATUS = new Set([STATUS.CONCLUIDO, STATUS.CONCLUIDO_ATRASO]);
+const BUCKET_RNC = 'rnc-imagens';
+const BUCKET_FILES = 'rnc-arquivos';
 
 const toArray = (value) => {
-  if (Array.isArray(value)) return value;
+  if (Array.isArray(value)) return value.filter((item) => item !== null && item !== undefined && item !== '');
   if (value === null || value === undefined || value === '' || value === '[]' || value === '{}') return [];
   if (typeof value === 'number') return [value];
   if (typeof value !== 'string') return [];
+
   const text = value.trim();
   if (!text) return [];
+
   try {
     const parsed = JSON.parse(text);
-    return Array.isArray(parsed) ? parsed : [parsed];
+    return Array.isArray(parsed) ? parsed : parsed == null ? [] : [parsed];
   } catch {
     return text.startsWith('{') && text.endsWith('}')
       ? text.slice(1, -1).split(',').map((item) => item.replace(/^"|"$/g, '').trim()).filter(Boolean)
@@ -53,22 +45,50 @@ const toArray = (value) => {
   }
 };
 
-const toLocalDateTime = (value) => {
-  if (!value) return '';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '';
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'America/Sao_Paulo',
-    year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-  }).formatToParts(date).reduce((acc, part) => ({ ...acc, [part.type]: part.value }), {});
-  return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}`;
+const normalizeStatus = (value) => String(value || '').trim().toUpperCase();
+const getStatusLabel = (value) => STATUS_LABELS[normalizeStatus(value)] || normalizeStatus(value || 'NÃO INFORMADO');
+const isClosed = (action) => CLOSED_STATUS.has(normalizeStatus(action?.status)) || Boolean(action?.dt_conclusao);
+
+const getRncStatus = (item) => {
+  if (!item?.plano) return STATUS.PENDENTE;
+  const status = normalizeStatus(item.plano.status);
+  if (Object.values(STATUS).includes(status)) return status;
+  return STATUS.ANDAMENTO;
 };
 
-const getStatus = (item) => {
-  if (!item?.plano) return 'PENDENTE';
-  return item.plano.status || 'ANDAMENTO';
+const formatDate = (value, includeTime = false) => {
+  if (!value) return 'NÃO INFORMADA';
+  const raw = String(value);
+  const date = new Date(/^\d{4}-\d{2}-\d{2}$/.test(raw) ? `${raw}T12:00:00-03:00` : raw);
+  if (Number.isNaN(date.getTime())) return raw;
+
+  return new Intl.DateTimeFormat('pt-BR', {
+    timeZone: 'America/Sao_Paulo',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    ...(includeTime ? { hour: '2-digit', minute: '2-digit' } : {}),
+  }).format(date);
 };
+
+const getFileName = (path) => {
+  const name = String(path || '').split('/').pop() || 'ARQUIVO';
+  return name.replace(/^[0-9a-f-]{36}-/i, '').replace(/[_-]+/g, ' ');
+};
+
+const parseRpcObject = (data) => {
+  if (typeof data === 'string') {
+    try {
+      return JSON.parse(data);
+    } catch {
+      return null;
+    }
+  }
+  if (Array.isArray(data)) return data[0] || null;
+  return data && typeof data === 'object' ? data : null;
+};
+
+const uniquePaths = (paths) => [...new Set(toArray(paths).filter((path) => typeof path === 'string' && path.trim()))];
 
 const RNCGerenciar = () => {
   const navigate = useNavigate();
@@ -76,69 +96,101 @@ const RNCGerenciar = () => {
 
   const [isSidebarOpen, setSidebarOpen] = useState(false);
   const [records, setRecords] = useState([]);
-  const [areas, setAreas] = useState([]);
-  const [tags, setTags] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [planLoading, setPlanLoading] = useState(false);
+  const [planError, setPlanError] = useState('');
+  const [planReloadKey, setPlanReloadKey] = useState(0);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('TODOS');
   const [mobilePickerOpen, setMobilePickerOpen] = useState(false);
-  const [tagModalOpen, setTagModalOpen] = useState(false);
-  const [tagSearch, setTagSearch] = useState('');
-  const [selectedTagIds, setSelectedTagIds] = useState([]);
-  const [editSection, setEditSection] = useState(null);
-  const [rncForm, setRncForm] = useState(EMPTY_RNC_FORM);
-  const [planForm, setPlanForm] = useState(EMPTY_PLAN_FORM);
-  const [conclusionForm, setConclusionForm] = useState(EMPTY_CONCLUSION_FORM);
   const [confirmAction, setConfirmAction] = useState(null);
-  const [deleteCode, setDeleteCode] = useState('');
+  const [confirmText, setConfirmText] = useState('');
   const [zoomImage, setZoomImage] = useState(null);
+  const [pendingStorageCleanup, setPendingStorageCleanup] = useState(null);
 
-  const imageUrl = (path) => supabase.storage.from('rnc-imagens').getPublicUrl(path).data.publicUrl;
+  const imageUrl = (path) => supabase.storage.from(BUCKET_RNC).getPublicUrl(path).data.publicUrl;
+  const archiveUrl = (path) => supabase.storage.from(BUCKET_FILES).getPublicUrl(path).data.publicUrl;
 
   useEffect(() => {
     if (!authLoading && (!user || !isAdmin)) navigate('/rnc', { replace: true });
   }, [authLoading, user, isAdmin, navigate]);
 
-  const loadData = async (keepSelected = true) => {
+  const loadData = useCallback(async (keepSelected = true) => {
     if (!user?.id || !isAdmin) return;
+
     setLoading(true);
     setError('');
 
-    const [mapResult, areasResult, tagsResult] = await Promise.all([
-      supabase.rpc('rnc_admin_listar_mapa', { p_usuario_id: Number(user.id) }),
-      supabase.rpc('rnc_listar_areas_ativas', { p_usuario_id: Number(user.id) }),
-      supabase.rpc('rnc_listar_tags_publico'),
-    ]);
+    let recordsResult;
+    let plansResult;
+    try {
+      [recordsResult, plansResult] = await Promise.all([
+        supabase.rpc('rnc_listar_registros_publico'),
+        supabase.rpc('rnc_listar_planos_publico'),
+      ]);
+    } catch (loadError) {
+      setError(loadError?.message || 'NÃO FOI POSSÍVEL CONECTAR AO SUPABASE.');
+      setLoading(false);
+      return;
+    }
 
-    if (mapResult.error) {
-      setError(mapResult.error.message || 'Não foi possível carregar o mapa das RNCs.');
+    if (recordsResult.error) {
       setRecords([]);
-    } else {
-      const normalized = (mapResult.data || []).map((item) => ({
+      setSelectedId(null);
+      setError(recordsResult.error.message || 'NÃO FOI POSSÍVEL CARREGAR AS RNCs.');
+      setLoading(false);
+      return;
+    }
+
+    const plansByRnc = new Map();
+    if (!plansResult.error) {
+      toArray(plansResult.data).forEach((plan) => {
+        const rncId = Number(plan.id_rnc);
+        if (!Number.isFinite(rncId) || plansByRnc.has(rncId)) return;
+        plansByRnc.set(rncId, {
+          ...plan,
+          acoes: [],
+          _acoesCarregadas: false,
+        });
+      });
+    }
+
+    const normalized = toArray(recordsResult.data)
+      .map((item) => ({
         ...item,
         imagens: toArray(item.imagens),
         tags: toArray(item.tags),
         tags_detalhes: toArray(item.tags_detalhes),
-        plano: item.plano || null,
-      }));
-      setRecords(normalized);
-      setSelectedId((current) => keepSelected && normalized.some((item) => Number(item.id) === Number(current))
+        plano: plansByRnc.get(Number(item.id)) || null,
+      }))
+      .sort((a, b) =>
+        new Date(b.data_criacao || b.data_ocorrencia || 0).getTime() - new Date(a.data_criacao || a.data_ocorrencia || 0).getTime()
+        || Number(b.id) - Number(a.id)
+      );
+
+    setRecords(normalized);
+    setSelectedId((current) =>
+      keepSelected && normalized.some((item) => Number(item.id) === Number(current))
         ? current
-        : normalized[0]?.id || null);
+        : normalized[0]?.id ?? null
+    );
+
+    if (plansResult.error) {
+      setError('AS RNCs FORAM CARREGADAS, MAS NÃO FOI POSSÍVEL CONSULTAR OS PLANOS DE AÇÃO.');
     }
 
-    if (areasResult.error) setError((current) => current || 'Não foi possível carregar as áreas.');
-    if (tagsResult.error) setError((current) => current || 'Não foi possível carregar as tags.');
-    setAreas(areasResult.data || []);
-    setTags(tagsResult.data || []);
     setLoading(false);
-  };
+  }, [user?.id, isAdmin]);
 
-  useEffect(() => { loadData(false); }, [user?.id, isAdmin]);
+  useEffect(() => {
+    if (authLoading) return;
+    if (!user || !isAdmin) return;
+    loadData(false);
+  }, [authLoading, user, isAdmin, loadData]);
 
   const selected = useMemo(
     () => records.find((item) => Number(item.id) === Number(selectedId)) || null,
@@ -146,38 +198,84 @@ const RNCGerenciar = () => {
   );
 
   useEffect(() => {
-    if (!selected) return;
-    setRncForm({
-      cod_campo: selected.cod_campo || '',
-      campo: selected.campo || '',
-      data_ocorrencia: selected.data_ocorrencia || '',
-      id_area: selected.id_area ? String(selected.id_area) : '',
-      area: selected.area || '',
-      desc_rnc: selected.desc_rnc || '',
-      responsavel: selected.responsavel || '',
+    const rncId = Number(selected?.id);
+    const planId = Number(selected?.plano?.id);
+
+    if (!rncId || !planId) {
+      setPlanLoading(false);
+      setPlanError('');
+      return undefined;
+    }
+
+    if (selected.plano?._acoesCarregadas) {
+      setPlanLoading(false);
+      setPlanError('');
+      return undefined;
+    }
+
+    const userId = Number(user?.id);
+    if (!Number.isFinite(userId) || userId <= 0) {
+      setPlanLoading(false);
+      setPlanError('NÃO FOI POSSÍVEL IDENTIFICAR O USUÁRIO ADMINISTRADOR.');
+      return undefined;
+    }
+
+    let active = true;
+    setPlanLoading(true);
+    setPlanError('');
+
+    const fetchPlan = async () => {
+      const { data, error: rpcError } = await supabase.rpc('rnc_obter_plano_completo', {
+        p_usuario_id: userId,
+        p_rnc_id: rncId,
+      });
+
+      if (!active) return;
+
+      if (rpcError) {
+        setPlanError(rpcError.message || 'NÃO FOI POSSÍVEL CARREGAR AS AÇÕES DO PLANO.');
+        setPlanLoading(false);
+        return;
+      }
+
+      const completePlan = parseRpcObject(data);
+      if (!completePlan?.id) {
+        setPlanError('A CONSULTA NÃO RETORNOU UM PLANO VÁLIDO.');
+        setPlanLoading(false);
+        return;
+      }
+
+      const hydratedPlan = {
+        ...selected.plano,
+        ...completePlan,
+        acoes: toArray(completePlan.acoes).filter((action) => action && typeof action === 'object'),
+        arquivos_plano: toArray(completePlan.arquivos_plano),
+        imagens_conclusao: toArray(completePlan.imagens_conclusao),
+        _acoesCarregadas: true,
+      };
+
+      setRecords((current) => current.map((record) =>
+        Number(record.id) === rncId ? { ...record, plano: hydratedPlan } : record
+      ));
+      setPlanLoading(false);
+      setPlanError('');
+    };
+
+    fetchPlan().catch((exception) => {
+      if (!active) return;
+      setPlanError(exception?.message || 'ERRO AO CONSULTAR O PLANO DE AÇÃO.');
+      setPlanLoading(false);
     });
-    setSelectedTagIds(toArray(selected.tags).map(Number).filter(Number.isFinite));
-    setPlanForm(selected.plano ? {
-      desc_causa: selected.plano.desc_causa || '',
-      desc_acao: selected.plano.desc_acao || '',
-      dt_prazo: selected.plano.dt_prazo || '',
-      responsavel: selected.plano.responsavel || '',
-    } : EMPTY_PLAN_FORM);
-    setConclusionForm(selected.plano?.dt_conclusao ? {
-      desc_conclusao: selected.plano.desc_conclusao || '',
-      dt_conclusao: toLocalDateTime(selected.plano.dt_conclusao),
-    } : EMPTY_CONCLUSION_FORM);
-    setEditSection(null);
-    setSuccess('');
-    setError('');
-  }, [selectedId, records]);
+
+    return () => { active = false; };
+  }, [selected?.id, selected?.plano?.id, selected?.plano?._acoesCarregadas, user?.id, planReloadKey]);
 
   const filteredRecords = useMemo(() => {
     const term = search.trim().toLocaleLowerCase('pt-BR');
     return records.filter((item) => {
-      const status = getStatus(item);
+      const status = getRncStatus(item);
       const statusMatch = statusFilter === 'TODOS'
-        || (statusFilter === 'CONCLUIDO' && ['CONCLUIDO', 'CONCLUIDO_ATRASO'].includes(status))
+        || (statusFilter === STATUS.CONCLUIDO && CLOSED_STATUS.has(status))
         || status === statusFilter;
       const textMatch = !term || [item.id, item.cod_campo, item.campo, item.area, item.desc_rnc]
         .some((value) => String(value || '').toLocaleLowerCase('pt-BR').includes(term));
@@ -185,154 +283,320 @@ const RNCGerenciar = () => {
     });
   }, [records, search, statusFilter]);
 
-  const filteredTags = useMemo(() => {
-    const term = tagSearch.trim().toLocaleLowerCase('pt-BR');
-    return tags.filter((tag) => !term || String(tag.nome).toLocaleLowerCase('pt-BR').includes(term));
-  }, [tags, tagSearch]);
-
-  const formatDate = (value, includeTime = false) => {
-    if (!value) return 'Não informada';
-    const date = new Date(String(value).length === 10 ? `${value}T12:00:00` : value);
-    if (Number.isNaN(date.getTime())) return value;
-    return new Intl.DateTimeFormat('pt-BR', {
-      timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit', year: 'numeric',
-      ...(includeTime ? { hour: '2-digit', minute: '2-digit' } : {}),
-    }).format(date);
-  };
+  const counts = useMemo(() => records.reduce((acc, item) => {
+    const status = getRncStatus(item);
+    acc.total += 1;
+    if (status === STATUS.PENDENTE) acc.pendente += 1;
+    else if (status === STATUS.ANDAMENTO) acc.andamento += 1;
+    else if (status === STATUS.ATRASADO) acc.atrasado += 1;
+    else if (CLOSED_STATUS.has(status)) acc.concluido += 1;
+    return acc;
+  }, { total: 0, pendente: 0, andamento: 0, atrasado: 0, concluido: 0 }), [records]);
 
   const selectRecord = (item) => {
     setSelectedId(item.id);
     setMobilePickerOpen(false);
+    setError('');
+    setSuccess('');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const toggleTag = (tagId) => {
-    const id = Number(tagId);
-    setSelectedTagIds((current) => current.includes(id)
-      ? current.filter((item) => item !== id)
-      : [...current, id]);
+  const refresh = async () => {
+    await loadData(true);
+    setPlanReloadKey((current) => current + 1);
   };
 
-  const removeStorageFiles = async (paths) => {
-    const valid = toArray(paths).filter(Boolean);
-    if (!valid.length) return;
-    const { error: removeError } = await supabase.storage.from('rnc-imagens').remove(valid);
-    if (removeError) throw new Error(`Dados alterados, mas houve falha ao remover arquivos do Storage: ${removeError.message}`);
-  };
-
-  const runRpc = async (name, params) => {
-    setSaving(true);
+  const openConfirm = (action) => {
+    setConfirmAction(action);
+    setConfirmText('');
     setError('');
-    setSuccess('');
-    const { data, error: rpcError } = await supabase.rpc(name, params);
-    if (rpcError) {
-      setSaving(false);
-      throw rpcError;
+  };
+
+  const closeConfirm = () => {
+    if (saving) return;
+    setConfirmAction(null);
+    setConfirmText('');
+  };
+
+  const removeStorageBundle = async (data) => {
+    const payload = parseRpcObject(data) || {};
+    const rncPaths = uniquePaths(payload.paths_rnc_imagens);
+    const archivePaths = uniquePaths(payload.paths_arquivos);
+    const failures = [];
+
+    if (rncPaths.length) {
+      const { error: storageError } = await supabase.storage.from(BUCKET_RNC).remove(rncPaths);
+      if (storageError) failures.push(`${BUCKET_RNC}: ${storageError.message}`);
     }
+
+    if (archivePaths.length) {
+      const { error: storageError } = await supabase.storage.from(BUCKET_FILES).remove(archivePaths);
+      if (storageError) failures.push(`${BUCKET_FILES}: ${storageError.message}`);
+    }
+
+    return { rncPaths, archivePaths, failures };
+  };
+
+  const runAdminRpc = async (name, params) => {
+    const { data, error: rpcError } = await supabase.rpc(name, params);
+    if (rpcError?.code === 'PGRST202') {
+      throw new Error(
+        `A função ${name} não está disponível no schema cache do Supabase. ` +
+        'Execute o arquivo RNCGerenciar_ADMIN_CORRIGIDO.sql no SQL Editor do projeto e atualize a página. ' +
+        `Detalhe técnico: ${rpcError.message || 'RPC não encontrada.'}`
+      );
+    }
+    if (rpcError) throw rpcError;
     return data;
   };
 
-  const saveRnc = async () => {
-    if (!selected || rncForm.desc_rnc.trim().length < 5) {
-      setError('A descrição deve ter pelo menos 5 caracteres.');
-      return;
+  const retryStorageCleanup = async () => {
+    if (!pendingStorageCleanup || saving) return;
+    setSaving(true);
+    setError('');
+    try {
+      const result = await removeStorageBundle({
+        paths_rnc_imagens: pendingStorageCleanup.rncPaths,
+        paths_arquivos: pendingStorageCleanup.archivePaths,
+      });
+      if (result.failures.length) {
+        setError(`AINDA HÁ OBJETOS QUE NÃO PUDERAM SER REMOVIDOS: ${result.failures.join(' | ')}`);
+      } else {
+        setPendingStorageCleanup(null);
+        setSuccess('LIMPEZA DO STORAGE CONCLUÍDA.');
+      }
+    } catch (cleanupError) {
+      setError(cleanupError?.message || 'NÃO FOI POSSÍVEL REPETIR A LIMPEZA DO STORAGE.');
+    } finally {
+      setSaving(false);
     }
-    try {
-      await runRpc('rnc_admin_atualizar_rnc', {
-        p_usuario_id: Number(user.id), p_rnc_id: Number(selected.id),
-        p_cod_campo: rncForm.cod_campo.trim() || null,
-        p_campo: rncForm.campo.trim() || null,
-        p_data_ocorrencia: rncForm.data_ocorrencia || null,
-        p_id_area: rncForm.id_area ? Number(rncForm.id_area) : null,
-        p_area: rncForm.area.trim() || null,
-        p_desc_rnc: rncForm.desc_rnc.trim(),
-        p_responsavel: rncForm.responsavel.trim() || null,
-        p_tags: selectedTagIds,
-      });
-      setSuccess('✅ Dados gerais da RNC atualizados.');
-      setEditSection(null);
-      await loadData(true);
-    } catch (actionError) {
-      setError(actionError.message || 'Não foi possível atualizar a RNC.');
-    } finally { setSaving(false); }
-  };
-
-  const savePlan = async () => {
-    if (!selected?.plano) return;
-    try {
-      await runRpc('rnc_admin_atualizar_plano', {
-        p_usuario_id: Number(user.id), p_plano_id: Number(selected.plano.id),
-        p_desc_causa: planForm.desc_causa.trim(), p_desc_acao: planForm.desc_acao.trim(),
-        p_dt_prazo: planForm.dt_prazo, p_responsavel: planForm.responsavel.trim(),
-      });
-      setSuccess('✅ Plano de ação atualizado.');
-      setEditSection(null);
-      await loadData(true);
-    } catch (actionError) {
-      setError(actionError.message || 'Não foi possível atualizar o plano.');
-    } finally { setSaving(false); }
-  };
-
-  const saveConclusion = async () => {
-    if (!selected?.plano?.dt_conclusao) return;
-    try {
-      await runRpc('rnc_admin_atualizar_conclusao', {
-        p_usuario_id: Number(user.id), p_plano_id: Number(selected.plano.id),
-        p_desc_conclusao: conclusionForm.desc_conclusao.trim(),
-        p_dt_conclusao: conclusionForm.dt_conclusao,
-      });
-      setSuccess('✅ Conclusão atualizada.');
-      setEditSection(null);
-      await loadData(true);
-    } catch (actionError) {
-      setError(actionError.message || 'Não foi possível atualizar a conclusão.');
-    } finally { setSaving(false); }
   };
 
   const executeConfirmedAction = async () => {
-    if (!confirmAction || !selected) return;
-    const planId = selected.plano?.id;
+    if (!confirmAction || !selected || saving) return;
+
+    if (confirmAction.confirmPhrase && confirmText.trim() !== confirmAction.confirmPhrase) {
+      setError(`DIGITE EXATAMENTE "${confirmAction.confirmPhrase}" PARA CONFIRMAR.`);
+      return;
+    }
+
+    setSaving(true);
+    setError('');
+    setSuccess('');
+
+    const userId = Number(user.id);
+    let message = '';
+    let rpcData = null;
+    let deleteRnc = false;
+
     try {
-      if (confirmAction.type === 'clear-rnc-images') {
-        const data = await runRpc('rnc_admin_limpar_imagens_rnc', { p_usuario_id: Number(user.id), p_rnc_id: Number(selected.id) });
-        await removeStorageFiles(data);
-        setSuccess('✅ Imagens da ocorrência removidas.');
+      switch (confirmAction.type) {
+        case 'remove-one':
+          rpcData = await runAdminRpc('rnc_admin_v2_remover_anexo', {
+            p_caminho: confirmAction.path,
+            p_id: Number(confirmAction.entityId),
+            p_tipo: confirmAction.attachmentType,
+            p_usuario_id: userId,
+          });
+          message = 'ANEXO REMOVIDO COM SUCESSO.';
+          break;
+
+        case 'clear-attachments':
+          rpcData = await runAdminRpc('rnc_admin_v2_limpar_anexos', {
+            p_id: Number(confirmAction.entityId),
+            p_tipo: confirmAction.attachmentType,
+            p_usuario_id: userId,
+          });
+          message = 'ANEXOS DA SEÇÃO REMOVIDOS COM SUCESSO.';
+          break;
+
+        case 'reopen-action':
+          rpcData = await runAdminRpc('rnc_admin_v2_reabrir_acao', {
+            p_acao_id: Number(confirmAction.entityId),
+            p_usuario_id: userId,
+          });
+          message = 'CONCLUSÃO REMOVIDA. A AÇÃO FOI REABERTA E O PLANO TEVE O STATUS RECALCULADO.';
+          break;
+
+        case 'delete-action':
+          rpcData = await runAdminRpc('rnc_admin_v2_excluir_acao', {
+            p_acao_id: Number(confirmAction.entityId),
+            p_usuario_id: userId,
+          });
+          message = 'AÇÃO EXCLUÍDA. O STATUS DO PLANO FOI RECALCULADO.';
+          break;
+
+        case 'delete-plan':
+          rpcData = await runAdminRpc('rnc_admin_v2_excluir_plano', {
+            p_plano_id: Number(confirmAction.entityId),
+            p_usuario_id: userId,
+          });
+          message = 'PLANO EXCLUÍDO. A RNC VOLTOU PARA PENDENTE.';
+          break;
+
+        case 'delete-rnc':
+          rpcData = await runAdminRpc('rnc_admin_v2_excluir_rnc', {
+            p_rnc_id: Number(confirmAction.entityId),
+            p_usuario_id: userId,
+          });
+          message = `RNC #${confirmAction.entityId} EXCLUÍDA DEFINITIVAMENTE.`;
+          deleteRnc = true;
+          break;
+
+        default:
+          throw new Error('OPERAÇÃO ADMINISTRATIVA NÃO RECONHECIDA.');
       }
-      if (confirmAction.type === 'clear-conclusion-images') {
-        const data = await runRpc('rnc_admin_limpar_imagens_conclusao', { p_usuario_id: Number(user.id), p_plano_id: Number(planId) });
-        await removeStorageFiles(data);
-        setSuccess('✅ Evidências da conclusão removidas.');
-      }
-      if (confirmAction.type === 'reset-conclusion') {
-        const data = await runRpc('rnc_admin_resetar_conclusao', { p_usuario_id: Number(user.id), p_plano_id: Number(planId) });
-        await removeStorageFiles(data?.[0]?.imagens_remover);
-        setSuccess('✅ Conclusão resetada. O plano voltou ao fluxo de acompanhamento.');
-      }
-      if (confirmAction.type === 'delete-plan') {
-        const data = await runRpc('rnc_admin_excluir_plano', { p_usuario_id: Number(user.id), p_plano_id: Number(planId) });
-        await removeStorageFiles(data?.[0]?.imagens_remover);
-        setSuccess('✅ Plano de ação excluído. A RNC voltou para Pendente.');
-      }
-      if (confirmAction.type === 'delete-rnc') {
-        if (deleteCode !== String(selected.id)) {
-          setError(`Digite ${selected.id} para confirmar a exclusão definitiva.`);
-          setSaving(false);
-          return;
-        }
-        const data = await runRpc('rnc_admin_excluir_rnc', { p_usuario_id: Number(user.id), p_rnc_id: Number(selected.id) });
-        await removeStorageFiles([...(data?.[0]?.imagens_rnc_remover || []), ...(data?.[0]?.imagens_conclusao_remover || [])]);
-        setSuccess(`✅ RNC #${selected.id} excluída definitivamente.`);
-        setSelectedId(null);
-      }
+
+      const storageResult = await removeStorageBundle(rpcData);
       setConfirmAction(null);
-      setDeleteCode('');
-      await loadData(confirmAction.type !== 'delete-rnc');
+      setConfirmText('');
+
+      if (deleteRnc) setSelectedId(null);
+      await loadData(!deleteRnc);
+
+      if (storageResult.failures.length) {
+        setPendingStorageCleanup({
+          rncPaths: storageResult.rncPaths,
+          archivePaths: storageResult.archivePaths,
+        });
+        setError(`DADOS ATUALIZADOS, MAS NÃO FOI POSSÍVEL REMOVER TODOS OS OBJETOS DO STORAGE. ${storageResult.failures.join(' | ')}`);
+        setSuccess('');
+      } else {
+        setPendingStorageCleanup(null);
+        setSuccess(message);
+      }
     } catch (actionError) {
-      setError(actionError.message || 'Não foi possível executar a operação.');
-    } finally { setSaving(false); }
+      setError(actionError?.message || 'NÃO FOI POSSÍVEL EXECUTAR A OPERAÇÃO ADMINISTRATIVA.');
+    } finally {
+      setSaving(false);
+    }
   };
 
-  if (authLoading || !user || !isAdmin) return <div className="rnc-manage-loading">Validando acesso administrativo...</div>;
+  const requestRemoveOne = (attachmentType, entityId, path, label) => openConfirm({
+    type: 'remove-one',
+    attachmentType,
+    entityId,
+    path,
+    title: 'Remover anexo?',
+    description: `O arquivo "${getFileName(path)}" será removido do registro e do Storage.`,
+    confirmLabel: 'REMOVER ANEXO',
+    itemLabel: label,
+  });
+
+  const requestClear = (attachmentType, entityId, count, label) => openConfirm({
+    type: 'clear-attachments',
+    attachmentType,
+    entityId,
+    title: `Limpar ${label.toLowerCase()}?`,
+    description: `${count} anexo(s) serão removidos do registro e do Storage. Esta operação não altera o status da RNC, do plano ou da ação.`,
+    confirmLabel: 'LIMPAR ANEXOS',
+  });
+
+  const requestReopenAction = (action) => openConfirm({
+    type: 'reopen-action',
+    entityId: action.id,
+    title: `Reabrir ação #${action.id}?`,
+    description: 'O detalhamento, a data, o usuário e as imagens da conclusão serão removidos. A ação será recalculada como EM ANDAMENTO ou ATRASADA conforme o prazo. A tarefa e os demais dados 5W2H serão preservados.',
+    confirmLabel: 'REABRIR AÇÃO',
+  });
+
+  const requestDeleteAction = (action) => openConfirm({
+    type: 'delete-action',
+    entityId: action.id,
+    title: `Excluir ação #${action.id}?`,
+    description: 'A ação será excluída definitivamente, incluindo anexos e evidências de conclusão. O plano continuará existindo e terá o status recalculado.',
+    confirmPhrase: 'EXCLUIR AÇÃO',
+    confirmLabel: 'EXCLUIR AÇÃO',
+  });
+
+  const requestDeletePlan = () => openConfirm({
+    type: 'delete-plan',
+    entityId: selected?.plano?.id,
+    title: `Excluir o plano da RNC #${selected?.id}?`,
+    description: 'O plano, todas as ações, conclusões, imagens e arquivos vinculados serão excluídos. A RNC será mantida e voltará para PENDENTE, permitindo criar um novo plano.',
+    confirmPhrase: 'EXCLUIR PLANO',
+    confirmLabel: 'EXCLUIR PLANO',
+  });
+
+  const requestDeleteRnc = () => openConfirm({
+    type: 'delete-rnc',
+    entityId: selected?.id,
+    title: `Excluir definitivamente a RNC #${selected?.id}?`,
+    description: 'O registro da ocorrência, plano, ações, conclusões, imagens e arquivos relacionados serão excluídos. Esta operação não poderá ser desfeita.',
+    confirmPhrase: String(selected?.id ?? ''),
+    confirmLabel: 'EXCLUIR RNC DEFINITIVAMENTE',
+  });
+
+  const renderStatus = (status) => (
+    <span className={`rnc-manage-status is-${normalizeStatus(status).toLowerCase()}`}>
+      {getStatusLabel(status)}
+    </span>
+  );
+
+  const renderFileList = (paths, type, entityId, title) => {
+    const files = toArray(paths);
+    if (!files.length) return <div className="rnc-manage-empty-inline">Nenhum arquivo anexado.</div>;
+
+    return (
+      <div className="rnc-manage-file-list">
+        {files.map((path, index) => (
+          <div className="rnc-manage-file" key={`${path}-${index}`}>
+            <a href={archiveUrl(path)} target="_blank" rel="noreferrer" title={getFileName(path)}>
+              <span className="rnc-manage-file-icon" aria-hidden="true">↗</span>
+              <span className="rnc-manage-file-name">{getFileName(path)}</span>
+            </a>
+            <button
+              type="button"
+              className="rnc-manage-icon-button is-danger"
+              onClick={() => requestRemoveOne(type, entityId, path, title)}
+              aria-label={`Remover ${getFileName(path)}`}
+              title="Remover arquivo"
+            >×</button>
+          </div>
+        ))}
+      </div>
+    );
+  };
+
+  const renderImageList = (paths, type, entityId, source, title) => {
+    const images = toArray(paths);
+    if (!images.length) return <div className="rnc-manage-empty-inline">Nenhuma imagem anexada.</div>;
+
+    const urlFor = source === 'rnc' ? imageUrl : archiveUrl;
+
+    return (
+      <div className="rnc-manage-image-grid">
+        {images.map((path, index) => {
+          const url = urlFor(path);
+          return (
+            <figure className="rnc-manage-image-item" key={`${path}-${index}`}>
+              <button type="button" className="rnc-manage-image-preview" onClick={() => setZoomImage(url)}>
+                <img src={url} alt={`${title} ${index + 1}`} loading="lazy" />
+                <span>{String(index + 1).padStart(2, '0')}</span>
+              </button>
+              <button
+                type="button"
+                className="rnc-manage-image-remove"
+                onClick={() => requestRemoveOne(type, entityId, path, title)}
+                aria-label={`Remover imagem ${index + 1}`}
+                title="Remover imagem"
+              >×</button>
+            </figure>
+          );
+        })}
+      </div>
+    );
+  };
+
+  if (authLoading || !user || !isAdmin) {
+    return <div className="rnc-manage-loading">VALIDANDO ACESSO ADMINISTRATIVO...</div>;
+  }
+
+  const plan = selected?.plano || null;
+  const actions = toArray(plan?.acoes);
+  const totalActions = Number(plan?.total_acoes ?? actions.length ?? 0);
+  const completedActions = actions.filter(isClosed).length;
+  const progress = totalActions > 0 ? Math.round((completedActions / totalActions) * 100) : 0;
 
   return (
     <div className="rnc-manage-page">
@@ -341,52 +605,220 @@ const RNCGerenciar = () => {
 
       <main className="rnc-manage-main">
         <section className="rnc-manage-heading">
-          <div><span>Administração RNC</span><h1>Gerenciar RNCs</h1><p>Consulte o mapa completo, corrija dados e execute ações administrativas.</p></div>
-          <button type="button" onClick={() => navigate('/rnc')}>Voltar</button>
+          <div>
+            <span className="rnc-manage-eyebrow">CENTRAL ADMINISTRATIVA · QUALIDADE AGRÍCOLA</span>
+            <h1>Gerenciamento de RNCs</h1>
+            <p>Consulte, corrija e faça a manutenção de cada ocorrência, plano, ação e evidência.</p>
+          </div>
+          <div className="rnc-manage-heading-actions">
+            <button type="button" className="rnc-manage-button is-secondary" onClick={() => navigate('/rnc')}>VOLTAR À HOME</button>
+            <button type="button" className="rnc-manage-button is-primary" onClick={refresh} disabled={loading || saving}>↻ ATUALIZAR</button>
+          </div>
         </section>
 
-        {error && <div className="rnc-manage-message is-error">{error}</div>}
-        {success && <div className="rnc-manage-message is-success">{success}</div>}
+        {error && <div className="rnc-manage-message is-error" role="alert"><strong>ATENÇÃO</strong><span>{error}</span>{pendingStorageCleanup && <button type="button" className="rnc-manage-button is-secondary" onClick={retryStorageCleanup} disabled={saving}>REPETIR LIMPEZA DO STORAGE</button>}</div>}
+        {success && <div className="rnc-manage-message is-success" role="status"><strong>CONCLUÍDO</strong><span>{success}</span></div>}
+
+        <section className="rnc-manage-stats" aria-label="Resumo das RNCs">
+          <article><span>TOTAL DE RNCs</span><strong>{counts.total}</strong><small>REGISTROS CADASTRADOS</small></article>
+          <article className="is-pending"><span>PENDENTES</span><strong>{counts.pendente}</strong><small>SEM PLANO DE AÇÃO</small></article>
+          <article className="is-progress"><span>EM ACOMPANHAMENTO</span><strong>{counts.andamento + counts.atrasado}</strong><small>{counts.atrasado} ATRASADA(S)</small></article>
+          <article className="is-complete"><span>CONCLUÍDAS</span><strong>{counts.concluido}</strong><small>COM OU SEM ATRASO</small></article>
+        </section>
 
         <button type="button" className="rnc-manage-mobile-picker" onClick={() => setMobilePickerOpen(true)}>
-          <span><strong>Selecionar RNC</strong><small>{selected ? `#${selected.id} · ${selected.campo || 'Sem campo'}` : 'Nenhuma selecionada'}</small></span><b>🔎</b>
+          <span><strong>SELECIONAR RNC</strong><small>{selected ? `#${selected.id} · ${selected.campo || 'CAMPO NÃO INFORMADO'}` : 'NENHUMA RNC SELECIONADA'}</small></span>
+          <b aria-hidden="true">⌕</b>
         </button>
 
         <div className="rnc-manage-layout">
           <aside className="rnc-manage-list-panel">
-            <div className="rnc-manage-list-head"><div><strong>Mapa de RNCs</strong><small>{filteredRecords.length} de {records.length}</small></div><button type="button" onClick={() => loadData(true)}>↻</button></div>
-            <div className="rnc-manage-search"><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Número, campo, área ou descrição..." /><select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}><option value="TODOS">Todos</option><option value="PENDENTE">Pendentes</option><option value="ANDAMENTO">Andamento</option><option value="ATRASADO">Atrasados</option><option value="CONCLUIDO">Concluídos</option></select></div>
-            <div className="rnc-manage-list">{loading ? <div>Carregando...</div> : filteredRecords.map((item) => <button type="button" key={item.id} className={Number(selectedId) === Number(item.id) ? 'is-selected' : ''} onClick={() => selectRecord(item)}><strong>#{item.id}</strong><span><b>{item.campo || 'Campo não informado'}</b><small>{item.area || 'Área não informada'} · {formatDate(item.data_ocorrencia)}</small></span><em className={`is-${getStatus(item).toLowerCase()}`}>{STATUS_LABELS[getStatus(item)]}</em></button>)}</div>
+            <div className="rnc-manage-list-head">
+              <div><span>BASE DE OCORRÊNCIAS</span><strong>Mapa de RNCs</strong><small>{filteredRecords.length} de {records.length} registros</small></div>
+              <span className="rnc-manage-list-total">{records.length}</span>
+            </div>
+            <div className="rnc-manage-list-filters">
+              <label className="rnc-manage-search"><span>BUSCAR</span><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Nº, campo, área ou descrição..." /></label>
+              <label className="rnc-manage-status-filter"><span>STATUS</span><select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}><option value="TODOS">Todos os status</option><option value="PENDENTE">Pendente</option><option value="ANDAMENTO">Em andamento</option><option value="ATRASADO">Atrasado</option><option value="CONCLUIDO">Concluído</option></select></label>
+            </div>
+            <div className="rnc-manage-record-list">
+              {loading ? <div className="rnc-manage-list-empty">CARREGANDO REGISTROS...</div> : filteredRecords.length ? filteredRecords.map((item) => {
+                const status = getRncStatus(item);
+                return (
+                  <button type="button" key={item.id} className={Number(selectedId) === Number(item.id) ? 'is-selected' : ''} onClick={() => selectRecord(item)}>
+                    <span className="rnc-manage-record-id">#{item.id}</span>
+                    <span className="rnc-manage-record-copy"><strong>{String(item.campo || 'CAMPO NÃO INFORMADO').toUpperCase()}</strong><small>{String(item.area || 'ÁREA NÃO INFORMADA').toUpperCase()} · {formatDate(item.data_ocorrencia)}</small></span>
+                    <span className={`rnc-manage-record-status is-${status.toLowerCase()}`}>{getStatusLabel(status)}</span>
+                  </button>
+                );
+              }) : <div className="rnc-manage-list-empty">NENHUMA RNC ENCONTRADA.</div>}
+            </div>
           </aside>
 
           <section className="rnc-manage-workspace">
-            {!selected ? <div className="rnc-manage-empty">Selecione uma RNC para visualizar o mapa administrativo.</div> : <>
-              <div className="rnc-manage-summary"><div><span>RNC selecionada</span><h2>#{selected.id} · {selected.campo || 'Sem campo'}</h2><p>{selected.area || 'Área não informada'} · criada por {selected.usuario_criacao || 'Não informado'}</p></div><span className={`rnc-manage-status is-${getStatus(selected).toLowerCase()}`}>{STATUS_LABELS[getStatus(selected)]}</span></div>
+            {!selected ? (
+              <div className="rnc-manage-empty-state"><span>RNC</span><strong>Selecione uma ocorrência</strong><p>O painel exibirá os dados, o plano, as ações e todas as opções de manutenção.</p></div>
+            ) : (
+              <>
+                <header className="rnc-manage-selected-head">
+                  <div className="rnc-manage-selected-id"><span>OCORRÊNCIA SELECIONADA</span><strong>RNC #{selected.id}</strong></div>
+                  <div className="rnc-manage-selected-details"><h2>{String(selected.campo || 'CAMPO NÃO INFORMADO').toUpperCase()}</h2><p>{String(selected.area || 'ÁREA NÃO INFORMADA').toUpperCase()} · ABERTA EM {formatDate(selected.data_ocorrencia)}</p></div>
+                  {renderStatus(getRncStatus(selected))}
+                </header>
 
-              <section className="rnc-manage-card">
-                <header><div><span>01 · Ocorrência</span><h3>Dados gerais</h3></div><button type="button" onClick={() => setEditSection(editSection === 'rnc' ? null : 'rnc')}>✏️</button></header>
-                {editSection === 'rnc' ? <div className="rnc-manage-form-grid"><label><span>Código do campo</span><input value={rncForm.cod_campo} onChange={(e) => setRncForm({ ...rncForm, cod_campo: e.target.value })} /></label><label><span>Campo</span><input value={rncForm.campo} onChange={(e) => setRncForm({ ...rncForm, campo: e.target.value })} /></label><label><span>Data</span><input type="date" value={rncForm.data_ocorrencia} onChange={(e) => setRncForm({ ...rncForm, data_ocorrencia: e.target.value })} /></label><label><span>Área</span><select value={rncForm.id_area} onChange={(e) => { const area = areas.find((item) => String(item.id) === e.target.value); setRncForm({ ...rncForm, id_area: e.target.value, area: area?.area || '' }); }}><option value="">Sem área</option>{areas.map((area) => <option key={area.id} value={area.id}>{area.area}</option>)}</select></label><label><span>Responsável</span><input value={rncForm.responsavel} onChange={(e) => setRncForm({ ...rncForm, responsavel: e.target.value })} /></label><label className="is-full"><span>Descrição</span><textarea value={rncForm.desc_rnc} onChange={(e) => setRncForm({ ...rncForm, desc_rnc: e.target.value })} /></label><div className="rnc-manage-tags-edit is-full"><span>Tags</span><div>{selectedTagIds.map((id) => { const tag = tags.find((item) => Number(item.id) === id); return tag ? <button type="button" key={id} style={{ '--tag-color': tag.cor }} onClick={() => toggleTag(id)}>{tag.nome} ×</button> : null; })}<button type="button" className="is-add" onClick={() => setTagModalOpen(true)}>+ Selecionar tags</button></div></div><div className="rnc-manage-save is-full"><button type="button" onClick={() => setEditSection(null)}>Cancelar</button><button type="button" className="is-primary" onClick={saveRnc} disabled={saving}>✅ Salvar dados</button></div></div> : <div className="rnc-manage-info-grid"><div><small>Código</small><strong>{selected.cod_campo || 'Não informado'}</strong></div><div><small>Campo</small><strong>{selected.campo || 'Não informado'}</strong></div><div><small>Área</small><strong>{selected.area || 'Não informada'}</strong></div><div><small>Data</small><strong>{formatDate(selected.data_ocorrencia)}</strong></div><div><small>Responsável</small><strong>{selected.responsavel || 'Não informado'}</strong></div><div><small>Registro</small><strong>{formatDate(selected.data_criacao, true)}</strong></div><div className="is-full"><small>Descrição</small><p>{selected.desc_rnc}</p></div><div className="rnc-manage-tags is-full"><small>Tags</small><div>{selected.tags_detalhes?.length ? selected.tags_detalhes.map((tag) => <span key={tag.id} style={{ '--tag-color': tag.cor }}>{tag.nome}</span>) : <em>Sem tags</em>}</div></div></div>}
-              </section>
+                <section className="rnc-manage-panel">
+                  <div className="rnc-manage-panel-heading">
+                    <div><span className="rnc-manage-step">01</span><div><small>DADOS ORIGINAIS</small><h3>Ocorrência</h3></div></div>
+                    <span className="rnc-manage-counter">{toArray(selected.imagens).length} FOTO(S)</span>
+                  </div>
+                  <div className="rnc-manage-data-grid">
+                    <div><small>CÓDIGO DO CAMPO</small><strong>{selected.cod_campo || 'NÃO INFORMADO'}</strong></div>
+                    <div><small>RESPONSÁVEL</small><strong>{selected.responsavel || 'NÃO INFORMADO'}</strong></div>
+                    <div><small>REGISTRADO POR</small><strong>{selected.usuario_criacao || 'NÃO INFORMADO'}</strong></div>
+                    <div><small>DATA DE CADASTRO</small><strong>{formatDate(selected.data_criacao, true)}</strong></div>
+                    <div className="is-wide"><small>DESCRIÇÃO DA NÃO CONFORMIDADE</small><p>{selected.desc_rnc || 'SEM DESCRIÇÃO REGISTRADA.'}</p></div>
+                  </div>
+                  <div className="rnc-manage-section-subhead"><div><strong>Imagens da ocorrência</strong><small>Armazenadas no bucket {BUCKET_RNC}</small></div>{toArray(selected.imagens).length > 0 && <button type="button" className="rnc-manage-button is-danger-outline" onClick={() => requestClear('RNC_IMAGENS', selected.id, toArray(selected.imagens).length, 'imagens da ocorrência')}>LIMPAR TODAS</button>}</div>
+                  {renderImageList(selected.imagens, 'RNC_IMAGEM', selected.id, 'rnc', 'EVIDÊNCIA DA OCORRÊNCIA')}
+                </section>
 
-              <section className="rnc-manage-card"><header><div><span>02 · Evidências</span><h3>Imagens da ocorrência</h3></div><button type="button" className="is-danger" disabled={!selected.imagens.length} onClick={() => setConfirmAction({ type: 'clear-rnc-images', title: 'Limpar imagens da RNC?', text: 'As imagens da ocorrência serão removidas do banco e do Storage.' })}>🗑️</button></header>{selected.imagens.length ? <div className="rnc-manage-images">{selected.imagens.map((path, index) => <button type="button" key={path} onClick={() => setZoomImage(imageUrl(path))}><img src={imageUrl(path)} alt={`Evidência ${index + 1}`} /><span>Imagem {index + 1}</span></button>)}</div> : <div className="rnc-manage-no-data">Nenhuma imagem anexada.</div>}</section>
+                <section className="rnc-manage-panel">
+                  <div className="rnc-manage-panel-heading">
+                    <div><span className="rnc-manage-step">02</span><div><small>TRATATIVA E CAUSA RAIZ</small><h3>Plano de ação</h3></div></div>
+                    {plan && <div className="rnc-manage-panel-actions"><span className="rnc-manage-counter">{totalActions} AÇÃO(ÕES)</span><button type="button" className="rnc-manage-button is-danger-outline" onClick={requestDeletePlan}>EXCLUIR PLANO</button></div>}
+                  </div>
 
-              <section className="rnc-manage-card"><header><div><span>03 · Tratativa</span><h3>Plano de ação</h3></div>{selected.plano && <div className="rnc-manage-head-actions"><button type="button" onClick={() => setEditSection(editSection === 'plan' ? null : 'plan')}>✏️</button><button type="button" className="is-danger" onClick={() => setConfirmAction({ type: 'delete-plan', title: 'Excluir plano de ação?', text: 'A RNC voltará ao status Pendente. A conclusão e suas evidências também serão removidas.' })}>🗑️</button></div>}</header>{!selected.plano ? <div className="rnc-manage-no-data">Esta RNC não possui plano de ação.</div> : editSection === 'plan' ? <div className="rnc-manage-form-grid"><label className="is-full"><span>Causa</span><textarea value={planForm.desc_causa} onChange={(e) => setPlanForm({ ...planForm, desc_causa: e.target.value })} /></label><label className="is-full"><span>Ação</span><textarea value={planForm.desc_acao} onChange={(e) => setPlanForm({ ...planForm, desc_acao: e.target.value })} /></label><label><span>Prazo</span><input type="date" value={planForm.dt_prazo} onChange={(e) => setPlanForm({ ...planForm, dt_prazo: e.target.value })} /></label><label><span>Responsável</span><input value={planForm.responsavel} onChange={(e) => setPlanForm({ ...planForm, responsavel: e.target.value })} /></label><div className="rnc-manage-save is-full"><button type="button" onClick={() => setEditSection(null)}>Cancelar</button><button type="button" className="is-primary" onClick={savePlan} disabled={saving}>✅ Salvar plano</button></div></div> : <div className="rnc-manage-info-grid"><div className="is-full"><small>Causa</small><p>{selected.plano.desc_causa}</p></div><div className="is-full"><small>Ação</small><p>{selected.plano.desc_acao}</p></div><div><small>Prazo</small><strong>{formatDate(selected.plano.dt_prazo)}</strong></div><div><small>Responsável</small><strong>{selected.plano.responsavel}</strong></div><div><small>Status</small><strong>{STATUS_LABELS[selected.plano.status]}</strong></div><div><small>Atualização</small><strong>{formatDate(selected.plano.dt_atualizacao, true)}</strong></div></div>}</section>
+                  {!plan ? (
+                    <div className="rnc-manage-no-plan"><span>—</span><div><strong>Esta RNC não possui plano de ação.</strong><p>Ela está no estágio inicial. Não há ações, conclusões ou anexos de plano para gerenciar.</p></div></div>
+                  ) : (
+                    <>
+                      <div className="rnc-manage-plan-info">
+                        <div className="rnc-manage-root-cause"><small>CAUSA RAIZ IDENTIFICADA</small><p>{plan.causa_raiz || 'NÃO INFORMADA'}</p></div>
+                        <div className="rnc-manage-plan-meta">
+                          <div><small>STATUS DO PLANO</small>{renderStatus(plan.status)}</div>
+                          <div><small>CRIADO EM</small><strong>{formatDate(plan.dt_criacao, true)}</strong></div>
+                          <div><small>ÚLTIMA ATUALIZAÇÃO</small><strong>{formatDate(plan.dt_atualizacao, true)}</strong></div>
+                          <div><small>CONCLUSÃO DO PLANO</small><strong>{plan.dt_conclusao ? formatDate(plan.dt_conclusao) : 'EM ABERTO'}</strong></div>
+                        </div>
+                      </div>
 
-              {selected.plano?.dt_conclusao && <section className="rnc-manage-card"><header><div><span>04 · Encerramento</span><h3>Conclusão</h3></div><div className="rnc-manage-head-actions"><button type="button" onClick={() => setEditSection(editSection === 'conclusion' ? null : 'conclusion')}>✏️</button><button type="button" onClick={() => setConfirmAction({ type: 'reset-conclusion', title: 'Resetar conclusão?', text: 'O plano voltará para Andamento ou Atrasado e poderá ser concluído novamente.' })}>✅</button></div></header>{editSection === 'conclusion' ? <div className="rnc-manage-form-grid"><label className="is-full"><span>Detalhamento</span><textarea value={conclusionForm.desc_conclusao} onChange={(e) => setConclusionForm({ ...conclusionForm, desc_conclusao: e.target.value })} /></label><label><span>Data e hora</span><input type="datetime-local" value={conclusionForm.dt_conclusao} onChange={(e) => setConclusionForm({ ...conclusionForm, dt_conclusao: e.target.value })} /></label><div className="rnc-manage-save is-full"><button type="button" onClick={() => setEditSection(null)}>Cancelar</button><button type="button" className="is-primary" onClick={saveConclusion} disabled={saving}>✅ Salvar conclusão</button></div></div> : <div className="rnc-manage-info-grid"><div className="is-full"><small>Detalhamento</small><p>{selected.plano.desc_conclusao}</p></div><div><small>Concluído em</small><strong>{formatDate(selected.plano.dt_conclusao, true)}</strong></div><div><small>Concluído por</small><strong>{selected.plano.usuario_conclusao || 'Não informado'}</strong></div></div>}<div className="rnc-manage-subhead"><strong>Evidências da conclusão</strong><button type="button" className="is-danger" disabled={!selected.plano.imagens_conclusao?.length} onClick={() => setConfirmAction({ type: 'clear-conclusion-images', title: 'Limpar evidências da conclusão?', text: 'As imagens serão removidas do banco e do Storage, mantendo o encerramento.' })}>🗑️</button></div>{selected.plano.imagens_conclusao?.length ? <div className="rnc-manage-images">{selected.plano.imagens_conclusao.map((path, index) => <button type="button" key={path} onClick={() => setZoomImage(imageUrl(path))}><img src={imageUrl(path)} alt={`Conclusão ${index + 1}`} /><span>Evidência {index + 1}</span></button>)}</div> : <div className="rnc-manage-no-data">Sem evidências de conclusão.</div>}</section>}
+                      <div className="rnc-manage-section-subhead"><div><strong>Arquivos anexados ao plano</strong><small>{toArray(plan.arquivos_plano).length} arquivo(s) · bucket {BUCKET_FILES}</small></div>{toArray(plan.arquivos_plano).length > 0 && <button type="button" className="rnc-manage-button is-danger-outline" onClick={() => requestClear('PLANO_ARQUIVOS', plan.id, toArray(plan.arquivos_plano).length, 'arquivos do plano')}>LIMPAR TODOS</button>}</div>
+                      {renderFileList(plan.arquivos_plano, 'PLANO_ARQUIVO', plan.id, 'ARQUIVO DO PLANO')}
 
-              <section className="rnc-manage-danger-zone"><div><span>Zona de risco</span><h3>Excluir RNC definitivamente</h3><p>Remove o registro, plano, conclusão e todas as imagens vinculadas.</p></div><button type="button" onClick={() => setConfirmAction({ type: 'delete-rnc', title: `Excluir definitivamente a RNC #${selected.id}?`, text: 'Esta operação não poderá ser desfeita.' })}>🗑️ Excluir RNC</button></section>
-            </>}
+                      {toArray(plan.imagens_conclusao).length > 0 && (
+                        <>
+                          <div className="rnc-manage-section-subhead"><div><strong>Evidências antigas do plano</strong><small>Campo legado; as novas conclusões pertencem às ações</small></div><button type="button" className="rnc-manage-button is-danger-outline" onClick={() => requestClear('PLANO_IMAGENS', plan.id, toArray(plan.imagens_conclusao).length, 'imagens antigas do plano')}>LIMPAR TODAS</button></div>
+                          {renderImageList(plan.imagens_conclusao, 'PLANO_IMAGEM', plan.id, 'archive', 'EVIDÊNCIA ANTIGA DO PLANO')}
+                        </>
+                      )}
+                    </>
+                  )}
+                </section>
+
+                {plan && (
+                  <section className="rnc-manage-panel">
+                    <div className="rnc-manage-panel-heading">
+                      <div><span className="rnc-manage-step">03</span><div><small>DETALHAMENTO 5W2H E HISTÓRICO</small><h3>Ações e conclusões</h3></div></div>
+                      {actions.length > 0 && <span className="rnc-manage-counter">{completedActions}/{actions.length} CONCLUÍDAS</span>}
+                    </div>
+                    {planLoading ? (
+                      <div className="rnc-manage-loading-inline"><span className="rnc-manage-spinner"/> CARREGANDO AÇÕES E EVIDÊNCIAS...</div>
+                    ) : planError ? (
+                      <div className="rnc-manage-error-inline"><span>{planError}</span><button type="button" className="rnc-manage-button is-secondary" onClick={() => setPlanReloadKey((current) => current + 1)}>TENTAR NOVAMENTE</button></div>
+                    ) : actions.length === 0 ? (
+                      <div className="rnc-manage-empty-inline">O plano não possui ações cadastradas. Você pode excluir o plano para retornar a RNC ao estágio inicial.</div>
+                    ) : (
+                      <>
+                        <div className="rnc-manage-progress"><div><span>PROGRESSO DAS AÇÕES</span><strong>{progress}%</strong></div><div className="rnc-manage-progress-track"><span style={{ width: `${progress}%` }}/></div></div>
+                        <div className="rnc-manage-action-list">
+                          {actions.map((action, index) => {
+                            const actionImages = toArray(action.imagens_conclusao);
+                            const actionFiles = toArray(action.arquivos_acao);
+                            const closed = isClosed(action);
+                            return (
+                              <details className={`rnc-manage-action-card ${closed ? 'is-closed' : ''}`} key={action.id || index} open={index === 0}>
+                                <summary>
+                                  <span className="rnc-manage-action-index">{String(index + 1).padStart(2, '0')}</span>
+                                  <span className="rnc-manage-action-title"><small>AÇÃO #{action.id || index + 1}</small><strong>{String(action.oque || 'AÇÃO NÃO INFORMADA').toUpperCase()}</strong></span>
+                                  <span className={`rnc-manage-action-state is-${normalizeStatus(action.status).toLowerCase()}`}>{getStatusLabel(action.status)}</span>
+                                  <span className="rnc-manage-chevron" aria-hidden="true"/>
+                                </summary>
+
+                                <div className="rnc-manage-action-body">
+                                  <div className="rnc-manage-action-data">
+                                    <div><small>RESPONSÁVEL</small><strong>{action.quem || 'NÃO INFORMADO'}</strong></div>
+                                    <div><small>PRAZO</small><strong>{formatDate(action.quando)}</strong></div>
+                                    <div><small>LOCAL</small><strong>{action.onde || 'NÃO INFORMADO'}</strong></div>
+                                    <div><small>CRIADA EM</small><strong>{formatDate(action.dt_criacao, true)}</strong></div>
+                                  </div>
+                                  <div className="rnc-manage-5w2h">
+                                    <article><small>POR QUE</small><p>{action.porque || 'NÃO INFORMADO'}</p></article>
+                                    <article><small>COMO</small><p>{action.como || 'NÃO INFORMADO'}</p></article>
+                                    <article><small>QUANTO</small><p>{action.quanto || 'NÃO INFORMADO'}</p></article>
+                                  </div>
+
+                                  {closed && (
+                                    <section className="rnc-manage-conclusion">
+                                      <div className="rnc-manage-conclusion-head"><div><span>REGISTRO DE CONCLUSÃO</span><strong>Conclusão da ação</strong></div><span className="rnc-manage-conclusion-mark">✓</span></div>
+                                      <div className="rnc-manage-conclusion-meta">
+                                        <div><small>DATA DE CONCLUSÃO</small><strong>{formatDate(action.dt_conclusao, true)}</strong></div>
+                                        <div><small>CONCLUÍDA POR</small><strong>{action.usuario_conclusao || `USUÁRIO #${action.id_user_conclusao || 'N/I'}`}</strong></div>
+                                      </div>
+                                      <div className="rnc-manage-conclusion-description"><small>DETALHAMENTO</small><p>{action.desc_conclusao || 'SEM DETALHAMENTO REGISTRADO.'}</p></div>
+                                      <div className="rnc-manage-section-subhead"><div><strong>Evidências da conclusão</strong><small>{actionImages.length} imagem(ns) · bucket {BUCKET_FILES}</small></div>{actionImages.length > 0 && <button type="button" className="rnc-manage-button is-danger-outline" onClick={() => requestClear('ACAO_IMAGENS', action.id, actionImages.length, `evidências da ação #${action.id}`)}>LIMPAR TODAS</button>}</div>
+                                      {renderImageList(actionImages, 'ACAO_IMAGEM', action.id, 'archive', `CONCLUSÃO DA AÇÃO ${action.id}`)}
+                                    </section>
+                                  )}
+
+                                  <div className="rnc-manage-section-subhead"><div><strong>Arquivos da ação</strong><small>{actionFiles.length} arquivo(s) · bucket {BUCKET_FILES}</small></div>{actionFiles.length > 0 && <button type="button" className="rnc-manage-button is-danger-outline" onClick={() => requestClear('ACAO_ARQUIVOS', action.id, actionFiles.length, `arquivos da ação #${action.id}`)}>LIMPAR TODOS</button>}</div>
+                                  {renderFileList(actionFiles, 'ACAO_ARQUIVO', action.id, `ARQUIVO DA AÇÃO ${action.id}`)}
+
+                                  <div className="rnc-manage-action-footer">
+                                    {closed && <button type="button" className="rnc-manage-button is-warning" onClick={() => requestReopenAction(action)}>↶ REMOVER CONCLUSÃO / REABRIR</button>}
+                                    <button type="button" className="rnc-manage-button is-danger-outline" onClick={() => requestDeleteAction(action)}>EXCLUIR AÇÃO</button>
+                                  </div>
+                                </div>
+                              </details>
+                            );
+                          })}
+                        </div>
+                      </>
+                    )}
+                  </section>
+                )}
+
+                <section className="rnc-manage-danger-zone">
+                  <div className="rnc-manage-danger-icon">!</div>
+                  <div className="rnc-manage-danger-copy"><span>OPERAÇÕES IRREVERSÍVEIS</span><h3>Excluir RNC definitivamente</h3><p>Remove a ocorrência, o plano, todas as ações, conclusões, imagens e arquivos vinculados.</p></div>
+                  <button type="button" onClick={requestDeleteRnc}>EXCLUIR RNC</button>
+                </section>
+              </>
+            )}
           </section>
         </div>
       </main>
 
-      {mobilePickerOpen && <div className="rnc-manage-modal" onMouseDown={(e) => e.target === e.currentTarget && setMobilePickerOpen(false)}><section className="rnc-manage-picker"><header><div><span>Mapa administrativo</span><h2>Selecionar RNC</h2></div><button type="button" onClick={() => setMobilePickerOpen(false)}>×</button></header><div className="rnc-manage-search"><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Buscar RNC..." /><select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}><option value="TODOS">Todos</option><option value="PENDENTE">Pendentes</option><option value="ANDAMENTO">Andamento</option><option value="ATRASADO">Atrasados</option><option value="CONCLUIDO">Concluídos</option></select></div><div className="rnc-manage-list">{filteredRecords.map((item) => <button type="button" key={item.id} onClick={() => selectRecord(item)}><strong>#{item.id}</strong><span><b>{item.campo}</b><small>{item.area} · {formatDate(item.data_ocorrencia)}</small></span><em>{STATUS_LABELS[getStatus(item)]}</em></button>)}</div></section></div>}
+      {mobilePickerOpen && (
+        <div className="rnc-manage-modal" onMouseDown={(event) => event.target === event.currentTarget && setMobilePickerOpen(false)}>
+          <section className="rnc-manage-picker" role="dialog" aria-modal="true" aria-label="Selecionar RNC">
+            <header><div><span>MAPA ADMINISTRATIVO</span><h2>Selecionar RNC</h2></div><button type="button" onClick={() => setMobilePickerOpen(false)}>×</button></header>
+            <div className="rnc-manage-picker-filters"><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Buscar por número, campo ou área..."/><select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}><option value="TODOS">Todos os status</option><option value="PENDENTE">Pendente</option><option value="ANDAMENTO">Em andamento</option><option value="ATRASADO">Atrasado</option><option value="CONCLUIDO">Concluído</option></select></div>
+            <div className="rnc-manage-picker-list">{filteredRecords.map((item) => <button type="button" key={item.id} onClick={() => selectRecord(item)}><strong>#{item.id}</strong><span><b>{String(item.campo || 'CAMPO NÃO INFORMADO').toUpperCase()}</b><small>{String(item.area || 'ÁREA NÃO INFORMADA').toUpperCase()} · {formatDate(item.data_ocorrencia)}</small></span><em>{getStatusLabel(getRncStatus(item))}</em></button>)}</div>
+          </section>
+        </div>
+      )}
 
-      {tagModalOpen && <div className="rnc-manage-modal" onMouseDown={(e) => e.target === e.currentTarget && setTagModalOpen(false)}><section className="rnc-manage-tag-dialog"><header><div><span>Classificação</span><h2>Selecionar tags</h2></div><button type="button" onClick={() => setTagModalOpen(false)}>×</button></header><div className="rnc-manage-tag-search"><input value={tagSearch} onChange={(e) => setTagSearch(e.target.value)} placeholder="Buscar tag..." /></div><div className="rnc-manage-tag-grid">{filteredTags.map((tag) => <button type="button" key={tag.id} className={selectedTagIds.includes(Number(tag.id)) ? 'is-selected' : ''} style={{ '--tag-color': tag.cor }} onClick={() => toggleTag(tag.id)}><span>{tag.nome}</span><b>{selectedTagIds.includes(Number(tag.id)) ? '✓' : '+'}</b></button>)}</div><footer><button type="button" onClick={() => setSelectedTagIds([])}>Limpar</button><button type="button" className="is-primary" onClick={() => setTagModalOpen(false)}>✅ Aplicar</button></footer></section></div>}
+      {confirmAction && (
+        <div className="rnc-manage-modal" onMouseDown={(event) => event.target === event.currentTarget && closeConfirm()}>
+          <section className="rnc-manage-confirm" role="alertdialog" aria-modal="true" aria-labelledby="rnc-manage-confirm-title">
+            <header><div><span>CONFIRMAÇÃO ADMINISTRATIVA</span><h2 id="rnc-manage-confirm-title">{confirmAction.title}</h2></div><button type="button" onClick={closeConfirm} disabled={saving}>×</button></header>
+            <div className="rnc-manage-confirm-body"><p>{confirmAction.description}</p>{confirmAction.confirmPhrase && <label><span>PARA CONFIRMAR, DIGITE: <strong>{confirmAction.confirmPhrase}</strong></span><input value={confirmText} onChange={(event) => setConfirmText(event.target.value)} placeholder={confirmAction.confirmPhrase}/></label>}</div>
+            <footer><button type="button" className="rnc-manage-button is-secondary" onClick={closeConfirm} disabled={saving}>CANCELAR</button><button type="button" className="rnc-manage-button is-danger" onClick={executeConfirmedAction} disabled={saving}>{saving ? 'PROCESSANDO...' : confirmAction.confirmLabel || 'CONFIRMAR'}</button></footer>
+          </section>
+        </div>
+      )}
 
-      {confirmAction && <div className="rnc-manage-modal"><section className="rnc-manage-confirm"><header><div><span>Ação administrativa</span><h2>{confirmAction.title}</h2></div><button type="button" onClick={() => { setConfirmAction(null); setDeleteCode(''); }} disabled={saving}>×</button></header><div className="rnc-manage-confirm-body"><p>{confirmAction.text}</p>{confirmAction.type === 'delete-rnc' && <label><span>Digite o número da RNC para confirmar</span><input value={deleteCode} onChange={(e) => setDeleteCode(e.target.value)} placeholder={String(selected?.id || '')} /></label>}</div><footer><button type="button" onClick={() => { setConfirmAction(null); setDeleteCode(''); }} disabled={saving}>Cancelar</button><button type="button" className="is-danger" onClick={executeConfirmedAction} disabled={saving}>{saving ? 'Processando...' : '🗑️ Confirmar ação'}</button></footer></section></div>}
-
-      {zoomImage && <div className="rnc-manage-lightbox" onClick={() => setZoomImage(null)}><button type="button">×</button><img src={zoomImage} alt="Imagem ampliada" /></div>}
+      {zoomImage && <div className="rnc-manage-lightbox" onClick={() => setZoomImage(null)}><button type="button" aria-label="Fechar imagem ampliada">×</button><img src={zoomImage} alt="Imagem ampliada"/></div>}
     </div>
   );
 };

@@ -281,12 +281,27 @@ const RNCEditar = () => {
     } finally { setSaving(false); }
   };
 
-  if (authLoading || !user || !canCreateRNC || loading) return <div className="rnc-editar-loading">Carregando RNC...</div>;
+  if (authLoading || !user || !canCreateRNC || loading) {
+    return (
+      <div className="rnc-editar-loading">
+        <span className="rnc-editar-loading__spinner" />
+        <strong>Carregando RNC</strong>
+        <small>Consultando os dados da ocorrência.</small>
+      </div>
+    );
+  }
 
   if (!form) return (
     <div className="rnc-editar-page">
       <RNCHeader onMenuOpen={() => setSidebarOpen(true)} />
-      <main className="rnc-editar-error-page"><p>{error || 'RNC não encontrada.'}</p><button type="button" onClick={() => navigate('/rnc')}>Voltar</button></main>
+      <RNCSideBar isOpen={isSidebarOpen} onClose={() => setSidebarOpen(false)} />
+      <main className="rnc-editar-error-page">
+        <div className="rnc-editar-error-page__icon">!</div>
+        <span className="rnc-editar-eyebrow">EDIÇÃO DE OCORRÊNCIA</span>
+        <h1>Não foi possível abrir esta RNC</h1>
+        <p>{error || 'RNC não encontrada.'}</p>
+        <button type="button" onClick={() => navigate('/rnc')}><span>←</span> Voltar para ocorrências</button>
+      </main>
     </div>
   );
 
@@ -297,35 +312,113 @@ const RNCEditar = () => {
 
       <main className="rnc-editar-main">
         <section className="rnc-editar-heading">
-          <div><span>Edição</span><h1>Editar RNC #{id}</h1><p>Atualize os dados, as tags e os anexos da ocorrência.</p></div>
-          <button type="button" onClick={() => navigate('/rnc')}>Voltar</button>
+          <div className="rnc-editar-heading__copy">
+            <span className="rnc-editar-eyebrow">QUALIDADE AGRÍCOLA · EDIÇÃO</span>
+            <h1>Editar RNC <em>#{id}</em></h1>
+            <p>Atualize os dados, a classificação e as imagens desta ocorrência.</p>
+          </div>
+          <button type="button" className="rnc-editar-heading__back" onClick={() => navigate('/rnc')}>
+            <span aria-hidden="true">←</span> Voltar
+          </button>
         </section>
 
-        {error && <div className="rnc-editar-error" role="alert">{error}</div>}
+        <section className="rnc-editar-overview" aria-label="Resumo da edição">
+          <div className="rnc-editar-overview__item">
+            <span className="rnc-editar-overview__icon">#</span>
+            <div><small>REGISTRO</small><strong>RNC #{id}</strong></div>
+          </div>
+          <span className="rnc-editar-overview__divider" />
+          <div className="rnc-editar-overview__item">
+            <span className="rnc-editar-overview__icon">▧</span>
+            <div><small>IMAGENS</small><strong>{totalImages} de {MAX_IMAGES}</strong></div>
+          </div>
+          <span className="rnc-editar-overview__divider" />
+          <div className="rnc-editar-overview__item">
+            <span className="rnc-editar-overview__icon">◇</span>
+            <div><small>CLASSIFICAÇÃO</small><strong>{selectedTagIds.length} tag(s)</strong></div>
+          </div>
+        </section>
+
+        {error && (
+          <div className="rnc-editar-error" role="alert">
+            <span className="rnc-editar-error__icon">!</span>
+            <span>{error}</span>
+          </div>
+        )}
 
         <form className="rnc-editar-form" onSubmit={handleSubmit}>
           <section className="rnc-editar-panel">
-            <div className="rnc-editar-panel__head"><strong>Dados da ocorrência</strong><span>RNC #{id}</span></div>
+            <div className="rnc-editar-panel__head">
+              <div className="rnc-editar-panel__title-group">
+                <span className="rnc-editar-panel__index">01</span>
+                <div><small>IDENTIFICAÇÃO</small><strong>Dados da ocorrência</strong></div>
+              </div>
+              <span className="rnc-editar-panel__badge">RNC #{id}</span>
+            </div>
+
             <div className="rnc-editar-grid">
-              <label><span>Data da ocorrência</span><input type="date" name="data_ocorrencia" value={form.data_ocorrencia} onChange={handleChange} /></label>
-              <label><span>Área</span><select name="id_area" value={form.id_area} onChange={handleChange}><option value="">Selecione, se aplicável</option>{areas.map((item) => <option key={item.id} value={item.id}>{item.area}</option>)}</select></label>
+              <label>
+                <span>Data da ocorrência</span>
+                <input type="date" name="data_ocorrencia" value={form.data_ocorrencia} onChange={handleChange} />
+              </label>
+
+              <label>
+                <span>Área</span>
+                <select name="id_area" value={form.id_area} onChange={handleChange}>
+                  <option value="">Selecione, se aplicável</option>
+                  {areas.map((item) => <option key={item.id} value={item.id}>{item.area}</option>)}
+                </select>
+              </label>
+
               <label className="rnc-editar-field-search">
                 <span>Campo</span>
-                <div className="rnc-editar-field-input"><input value={fieldSearch} onChange={(event) => handleFieldSearch(event.target.value)} onFocus={() => setShowFieldOptions(true)} placeholder="Código ou nome do campo" autoComplete="off" />{fieldSearch && <button type="button" onClick={clearField}>×</button>}</div>
-                {showFieldOptions && fieldSearch.trim() && !selectedField && <div className="rnc-editar-field-options">{searchingFields ? <div>Pesquisando...</div> : fieldOptions.length ? fieldOptions.map((item) => <button type="button" key={item.cod_campo} onClick={() => selectField(item)}><strong>{item.cod_campo}</strong><span>{item.campo}</span><small>{item.setor}</small></button>) : <div>Nenhum campo encontrado.</div>}</div>}
+                <div className={`rnc-editar-field-input${selectedField ? ' is-selected' : ''}`}>
+                  <input
+                    value={fieldSearch}
+                    onChange={(event) => handleFieldSearch(event.target.value)}
+                    onFocus={() => setShowFieldOptions(true)}
+                    placeholder="Digite o código ou nome do campo"
+                    autoComplete="off"
+                  />
+                  {fieldSearch && <button type="button" onClick={clearField} aria-label="Limpar campo">×</button>}
+                </div>
+                {showFieldOptions && fieldSearch.trim() && !selectedField && (
+                  <div className="rnc-editar-field-options">
+                    {searchingFields ? <div className="rnc-editar-field-empty">Pesquisando campos...</div> : fieldOptions.length ? fieldOptions.map((item) => (
+                      <button type="button" key={item.cod_campo} onClick={() => selectField(item)}>
+                        <strong>{item.cod_campo}</strong><span>{item.campo}</span>{item.setor && <small>{item.setor}</small>}
+                      </button>
+                    )) : <div className="rnc-editar-field-empty">Nenhum campo encontrado.</div>}
+                  </div>
+                )}
+                {selectedField && <small className="rnc-editar-field-confirmation">✓ Campo selecionado</small>}
               </label>
-              <label><span>Responsável</span><input name="responsavel" value={form.responsavel} onChange={handleChange} maxLength={150} /></label>
+
+              <label>
+                <span>Responsável</span>
+                <input name="responsavel" value={form.responsavel} onChange={handleChange} maxLength={150} placeholder="Pessoa, equipe ou área responsável" />
+              </label>
             </div>
           </section>
 
           <section className="rnc-editar-panel">
-            <div className="rnc-editar-panel__head"><strong>Tags</strong><span>{selectedTagIds.length} selecionada(s)</span></div>
+            <div className="rnc-editar-panel__head">
+              <div className="rnc-editar-panel__title-group">
+                <span className="rnc-editar-panel__index">02</span>
+                <div><small>CLASSIFICAÇÃO</small><strong>Tags da ocorrência</strong></div>
+              </div>
+              <span className="rnc-editar-panel__badge is-green">{selectedTagIds.length} selecionada(s)</span>
+            </div>
+
             <div className="rnc-editar-tags-summary">
               <div className="rnc-editar-tags-summary__content">
                 {selectedTags.length === 0 ? (
                   <div className="rnc-editar-tags-summary__empty">
-                    <strong>Nenhuma tag adicionada</strong>
-                    <span>Use as tags para classificar e localizar esta ocorrência com facilidade.</span>
+                    <span className="rnc-editar-tags-summary__empty-icon">◇</span>
+                    <div>
+                      <strong>Nenhuma tag adicionada</strong>
+                      <span>Classifique esta ocorrência para facilitar sua identificação e consulta.</span>
+                    </div>
                   </div>
                 ) : (
                   <div className="rnc-editar-tags-summary__selected">
@@ -337,37 +430,119 @@ const RNCEditar = () => {
                         onClick={() => toggleTag(tag.id)}
                         title={`Remover tag ${tag.nome}`}
                       >
-                        <i />
-                        <span>{tag.nome}</span>
-                        <b>×</b>
+                        <i /><span>{tag.nome}</span><b>×</b>
                       </button>
                     ))}
                   </div>
                 )}
               </div>
               <button type="button" className="rnc-editar-tags-summary__add" onClick={openTagModal}>
-                {selectedTags.length ? 'Gerenciar tags' : 'Adicionar tags'}
+                <span aria-hidden="true">+</span>{selectedTags.length ? 'Gerenciar tags' : 'Adicionar tags'}
               </button>
             </div>
           </section>
 
           <section className="rnc-editar-panel">
-            <div className="rnc-editar-panel__head"><strong>Descrição</strong><span>Obrigatório</span></div>
-            <label className="rnc-editar-description"><textarea name="desc_rnc" value={form.desc_rnc} onChange={handleChange} minLength={5} maxLength={2000} required /><small>{form.desc_rnc.length}/2000</small></label>
+            <div className="rnc-editar-panel__head">
+              <div className="rnc-editar-panel__title-group">
+                <span className="rnc-editar-panel__index">03</span>
+                <div><small>RELATO</small><strong>Descrição da não conformidade</strong></div>
+              </div>
+              <span className="rnc-editar-panel__badge is-required">Obrigatório</span>
+            </div>
+
+            <label className="rnc-editar-description">
+              <span>Descreva o que foi identificado na ocorrência</span>
+              <textarea
+                name="desc_rnc"
+                value={form.desc_rnc}
+                onChange={handleChange}
+                minLength={5}
+                maxLength={2000}
+                placeholder="Descreva a não conformidade encontrada, incluindo as informações relevantes para sua identificação..."
+                required
+              />
+              <div className="rnc-editar-description__meta">
+                <small>Utilize uma descrição objetiva e clara.</small>
+                <small className={form.desc_rnc.length >= 1900 ? 'is-limit' : ''}>{form.desc_rnc.length}/2000 caracteres</small>
+              </div>
+            </label>
           </section>
 
           <section className="rnc-editar-panel">
-            <div className="rnc-editar-panel__head"><strong>Imagens anexadas</strong><span>{totalImages}/3</span></div>
+            <div className="rnc-editar-panel__head">
+              <div className="rnc-editar-panel__title-group">
+                <span className="rnc-editar-panel__index">04</span>
+                <div><small>EVIDÊNCIAS</small><strong>Imagens da ocorrência</strong></div>
+              </div>
+              <span className="rnc-editar-panel__badge">{totalImages}/{MAX_IMAGES} imagens</span>
+            </div>
+
             <div className="rnc-editar-images">
-              {totalImages < MAX_IMAGES && <label className="rnc-editar-upload"><input type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={handleImages} disabled={saving} /><strong>Adicionar imagens</strong><small>As fotos serão compactadas em WebP.</small></label>}
-              {totalImages === 0 ? <div className="rnc-editar-no-images">Nenhuma imagem anexada.</div> : <div className="rnc-editar-image-grid">
-                {keptPaths.map((path) => <div className="rnc-editar-image" key={path}><img src={imageUrl(path)} alt="Imagem atual da RNC" /><button type="button" onClick={() => setKeptPaths((current) => current.filter((item) => item !== path))}>Remover</button></div>)}
-                {newImages.map((item, index) => <div className="rnc-editar-image is-new" key={item.preview}><img src={item.preview} alt={`Nova imagem ${index + 1}`} /><span>Nova</span><button type="button" onClick={() => removeNewImage(index)}>Remover</button></div>)}
-              </div>}
+              <div className="rnc-editar-images__intro">
+                <div>
+                  <strong>Fotos anexadas</strong>
+                  <span>Remova imagens antigas ou adicione novas evidências. O limite é de 3 fotos.</span>
+                </div>
+                <div className="rnc-editar-images__counts">
+                  <span><i className="is-current" /> {keptPaths.length} atual(is)</span>
+                  <span><i className="is-new" /> {newImages.length} nova(s)</span>
+                </div>
+              </div>
+
+              {totalImages === 0 ? (
+                <div className="rnc-editar-no-images">
+                  <span className="rnc-editar-no-images__icon">▧</span>
+                  <strong>Nenhuma imagem anexada</strong>
+                  <small>Adicione fotos para documentar a ocorrência.</small>
+                </div>
+              ) : (
+                <div className="rnc-editar-image-grid">
+                  {keptPaths.map((path, index) => (
+                    <div className="rnc-editar-image" key={path}>
+                      <img src={imageUrl(path)} alt={`Imagem atual ${index + 1} da RNC ${id}`} loading="lazy" />
+                      <span className="rnc-editar-image__badge">Atual</span>
+                      <button type="button" onClick={() => setKeptPaths((current) => current.filter((item) => item !== path))} disabled={saving}>
+                        <span aria-hidden="true">×</span> Remover
+                      </button>
+                    </div>
+                  ))}
+                  {newImages.map((item, index) => (
+                    <div className="rnc-editar-image is-new" key={item.preview}>
+                      <img src={item.preview} alt={`Nova imagem ${index + 1} da RNC ${id}`} />
+                      <span className="rnc-editar-image__badge is-new">Nova</span>
+                      <button type="button" onClick={() => removeNewImage(index)} disabled={saving}>
+                        <span aria-hidden="true">×</span> Remover
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {totalImages < MAX_IMAGES && (
+                <label className="rnc-editar-upload">
+                  <input type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={handleImages} disabled={saving} />
+                  <span className="rnc-editar-upload__icon">+</span>
+                  <strong>Adicionar imagens</strong>
+                  <small>JPG, PNG ou WebP · até 12 MB por arquivo</small>
+                  <span className="rnc-editar-upload__action">Selecionar arquivos</span>
+                </label>
+              )}
             </div>
           </section>
 
-          <section className="rnc-editar-actions"><button type="button" onClick={() => navigate('/rnc')} disabled={saving}>Cancelar</button><button type="submit" className="is-primary" disabled={saving}>{saving ? 'Compactando e salvando...' : 'Salvar alterações'}</button></section>
+          <section className="rnc-editar-review">
+            <div className="rnc-editar-review__user">
+              <span className="rnc-editar-review__icon">✓</span>
+              <div><small>ALTERAÇÃO REALIZADA POR</small><strong>{user.nick || 'Usuário conectado'}</strong></div>
+            </div>
+            <div className="rnc-editar-actions">
+              <button type="button" className="is-secondary" onClick={() => navigate('/rnc')} disabled={saving}>Cancelar</button>
+              <button type="submit" className="is-primary" disabled={saving}>
+                {saving ? <><span className="rnc-editar-button-spinner" /> Compactando e salvando...</> : <><span aria-hidden="true">✓</span> Salvar alterações</>}
+              </button>
+            </div>
+          </section>
         </form>
       </main>
 
@@ -376,23 +551,27 @@ const RNCEditar = () => {
           <section className="rnc-editar-tag-modal__dialog" role="dialog" aria-modal="true" aria-labelledby="rnc-tag-modal-title">
             <header className="rnc-editar-tag-modal__head">
               <div>
-                <span>Classificação da ocorrência</span>
-                <h2 id="rnc-tag-modal-title">Adicionar tags</h2>
-                <p>Clique em uma tag para adicionar ou remover da RNC.</p>
+                <span>CLASSIFICAÇÃO DA OCORRÊNCIA</span>
+                <h2 id="rnc-tag-modal-title">Gerenciar tags</h2>
+                <p>Selecione as classificações que devem permanecer nesta RNC.</p>
               </div>
               <button type="button" onClick={closeTagModal} aria-label="Fechar modal">×</button>
             </header>
 
             <div className="rnc-editar-tag-modal__search">
-              <input
-                ref={tagSearchRef}
-                type="search"
-                value={tagSearch}
-                onChange={(event) => setTagSearch(event.target.value)}
-                placeholder="Buscar tag pelo nome..."
-                aria-label="Buscar tag"
-              />
-              <span>{filteredTags.length} encontrada(s)</span>
+              <label htmlFor="rnc-editar-tag-search">Buscar classificação</label>
+              <div>
+                <input
+                  id="rnc-editar-tag-search"
+                  ref={tagSearchRef}
+                  type="search"
+                  value={tagSearch}
+                  onChange={(event) => setTagSearch(event.target.value)}
+                  placeholder="Digite o nome da tag..."
+                  aria-label="Buscar tag"
+                />
+                <span>{filteredTags.length} encontrada(s)</span>
+              </div>
             </div>
 
             <div className="rnc-editar-tag-modal__body">
@@ -409,8 +588,7 @@ const RNCEditar = () => {
                         onClick={() => toggleTag(tag.id)}
                         aria-pressed={selected}
                       >
-                        <i />
-                        <span>{tag.nome}</span>
+                        <i /><span>{tag.nome}</span>
                         {tag.status === 'inativo' && <small>Inativa</small>}
                         <b>{selected ? '✓' : '+'}</b>
                       </button>

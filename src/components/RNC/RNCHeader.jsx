@@ -5,29 +5,18 @@ import rncLogo from '../../gallery/logo/rnc.png';
 
 const RNCHeader = ({ onMenuOpen }) => {
   const navigate = useNavigate();
-  const { user, logout, isAdmin } = useRNCAuth();
+  const { user, isAdmin } = useRNCAuth();
   const [isProfileOpen, setIsProfileOpen] = useState(false);
   const profileRef = useRef(null);
 
   const goToRNC = () => navigate('/rnc');
+  const goToLogin = () => navigate('/rnc/login');
 
   const handleBrandKeyDown = (event) => {
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
       goToRNC();
     }
-  };
-
-  const handleAuth = () => {
-    setIsProfileOpen(false);
-
-    if (user) {
-      logout();
-      navigate('/rnc');
-      return;
-    }
-
-    navigate('/rnc/login');
   };
 
   useEffect(() => {
@@ -116,13 +105,16 @@ const RNCHeader = ({ onMenuOpen }) => {
                 Início
               </button>
 
-              <button
-                type="button"
-                className="rnc-header__button rnc-header__button--login"
-                onClick={handleAuth}
-              >
-                {user ? 'Sair' : 'Entrar'}
-              </button>
+              {/* A saída fica somente na sidebar. No cabeçalho, Entrar aparece apenas para visitantes. */}
+              {!user && (
+                <button
+                  type="button"
+                  className="rnc-header__button rnc-header__button--login"
+                  onClick={goToLogin}
+                >
+                  Entrar
+                </button>
+              )}
 
               <button
                 type="button"
@@ -146,11 +138,13 @@ const RNCHeader = ({ onMenuOpen }) => {
 
         .rnc-header__actions {
           min-width: 0;
-          gap: 18px;
+          margin-left: auto;
+          gap: 14px;
         }
 
         .rnc-header__buttons {
-          gap: 10px;
+          flex: 0 0 auto;
+          gap: 8px;
         }
 
         .rnc-header__profile {
@@ -159,15 +153,15 @@ const RNCHeader = ({ onMenuOpen }) => {
         }
 
         .rnc-header__profile-trigger {
+          max-width: 230px;
+          padding: 4px 12px 4px 4px;
           display: flex;
           align-items: center;
-          gap: 10px;
-          max-width: 250px;
-          padding: 4px 18px 4px 4px;
+          gap: 9px;
           border: 0;
-          border-right: 1px solid rgba(15, 23, 42, 0.12);
+          border-right: 1px solid rgba(148, 163, 184, .2);
           border-radius: 999px 0 0 999px;
-          color: inherit;
+          color: #e2e8f0;
           background: transparent;
           cursor: pointer;
           font: inherit;
@@ -175,22 +169,23 @@ const RNCHeader = ({ onMenuOpen }) => {
         }
 
         .rnc-header__profile-trigger:focus-visible {
-          outline: 3px solid rgba(0, 47, 142, 0.2);
+          outline: 2px solid rgba(16, 185, 129, .8);
           outline-offset: 3px;
         }
 
         .rnc-header__avatar {
-          width: 40px;
-          height: 40px;
-          flex: 0 0 40px;
+          width: 38px;
+          height: 38px;
+          flex: 0 0 38px;
           display: grid;
           place-items: center;
+          border: 1px solid rgba(255, 255, 255, .14);
           border-radius: 50%;
-          color: #ffffff;
-          background: #002f8e;
-          box-shadow: 0 4px 10px rgba(0, 47, 142, 0.2);
-          font-size: 0.95rem;
-          font-weight: 800;
+          color: #fff;
+          background: #0f766e;
+          box-shadow: 0 3px 10px rgba(2, 6, 23, .2);
+          font-size: .9rem;
+          font-weight: 850;
         }
 
         .rnc-header__profile-text {
@@ -201,36 +196,37 @@ const RNCHeader = ({ onMenuOpen }) => {
         }
 
         .rnc-header__profile-text strong {
+          max-width: 155px;
           overflow: hidden;
-          color: inherit;
-          font-size: 0.86rem;
-          font-weight: 700;
+          color: #f8fafc;
+          font-size: 11px;
+          font-weight: 800;
           text-overflow: ellipsis;
           white-space: nowrap;
         }
 
         .rnc-header__profile-text small {
           margin-top: 3px;
-          color: #64748b;
-          font-size: 0.68rem;
-          font-weight: 700;
+          color: #94a3b8;
+          font-size: 9px;
+          font-weight: 750;
           text-transform: capitalize;
         }
 
         .rnc-header__profile-popover {
           position: absolute;
-          top: calc(100% + 13px);
-          right: 12px;
-          z-index: 60;
+          top: calc(100% + 12px);
+          right: 10px;
+          z-index: 70;
           width: max-content;
           min-width: 190px;
           max-width: min(280px, calc(100vw - 24px));
-          padding: 14px 16px;
-          border: 1px solid rgba(0, 47, 142, 0.13);
-          border-radius: 14px;
-          color: #1e293b;
-          background: #ffffff;
-          box-shadow: 0 14px 34px rgba(15, 23, 42, 0.16);
+          padding: 13px 15px;
+          border: 1px solid #3b4b61;
+          border-radius: 11px;
+          color: #f8fafc;
+          background: #172234;
+          box-shadow: 0 14px 34px rgba(2, 6, 23, .3);
           opacity: 0;
           visibility: hidden;
           transform: translateY(-5px);
@@ -244,38 +240,39 @@ const RNCHeader = ({ onMenuOpen }) => {
           right: 17px;
           width: 13px;
           height: 13px;
-          border-top: 1px solid rgba(0, 47, 142, 0.13);
-          border-left: 1px solid rgba(0, 47, 142, 0.13);
-          background: #ffffff;
+          border-top: 1px solid #3b4b61;
+          border-left: 1px solid #3b4b61;
+          background: #172234;
           transform: rotate(45deg);
         }
 
         .rnc-header__profile-popover small,
         .rnc-header__profile-popover strong,
         .rnc-header__profile-popover > span:not(.rnc-header__profile-popover-arrow) {
+          position: relative;
           display: block;
         }
 
         .rnc-header__profile-popover small {
           margin-bottom: 5px;
-          color: #64748b;
-          font-size: 0.68rem;
-          font-weight: 700;
-          letter-spacing: 0.03em;
+          color: #94a3b8;
+          font-size: 9px;
+          font-weight: 800;
+          letter-spacing: .04em;
           text-transform: uppercase;
         }
 
         .rnc-header__profile-popover strong {
           overflow-wrap: anywhere;
-          color: #002f8e;
-          font-size: 0.9rem;
-          line-height: 1.3;
+          color: #6ee7b7;
+          font-size: 12px;
+          line-height: 1.35;
         }
 
         .rnc-header__profile-popover > span:not(.rnc-header__profile-popover-arrow) {
           margin-top: 5px;
-          color: #64748b;
-          font-size: 0.72rem;
+          color: #cbd5e1;
+          font-size: 10px;
           font-weight: 700;
           text-transform: capitalize;
         }
@@ -290,18 +287,22 @@ const RNCHeader = ({ onMenuOpen }) => {
         }
 
         @media (max-width: 760px) {
+          .rnc-header__inner {
+            gap: 8px;
+          }
+
           .rnc-header__actions {
-            gap: 12px;
+            gap: 9px;
           }
 
           .rnc-header__buttons {
-            gap: 10px;
+            gap: 7px;
           }
 
           .rnc-header__profile-trigger {
             max-width: none;
             padding: 0;
-            border-right: 0;
+            border: 0;
             border-radius: 50%;
           }
 
@@ -310,55 +311,91 @@ const RNCHeader = ({ onMenuOpen }) => {
           }
 
           .rnc-header__avatar {
-            width: 44px;
-            height: 44px;
-            flex-basis: 44px;
-            font-size: 1.12rem;
+            width: 36px;
+            height: 36px;
+            flex-basis: 36px;
+            font-size: .85rem;
           }
 
           .rnc-header__profile-popover {
-            right: -8px;
+            right: -5px;
           }
 
           .rnc-header__profile-popover-arrow {
-            right: 22px;
+            right: 16px;
           }
 
-          .rnc-header__button,
-          .rnc-header__menu {
-            min-height: 46px;
+          /* Mantém o acesso à página inicial também em telas mobile. */
+          .rnc-header .rnc-header__button--ghost {
+            display: inline-flex;
+            min-width: 58px;
+            padding: 0 10px;
+            font-size: 9px;
+            white-space: nowrap;
           }
 
-          .rnc-header__menu {
-            width: 50px;
-            min-width: 50px;
+          .rnc-header .rnc-header__button--login,
+          .rnc-header .rnc-header__menu {
+            height: 40px;
           }
 
-          .rnc-header__button--ghost {
-            display: none;
+          .rnc-header .rnc-header__button--login {
+            min-width: 66px;
+            padding: 0 11px;
+            font-size: 9px;
+          }
+
+          .rnc-header .rnc-header__menu {
+            width: 42px;
+            min-width: 42px;
+            font-size: 17px;
           }
         }
 
-        @media (max-width: 430px) {
-          .rnc-header__actions,
+        @media (max-width: 380px) {
+          .rnc-header__inner {
+            padding-right: 8px;
+            padding-left: 8px;
+          }
+
+          .rnc-header__brand {
+            gap: 6px;
+          }
+
+          .rnc-header__brand-text span {
+            font-size: 7px;
+            letter-spacing: .045em;
+          }
+
+          .rnc-header__actions {
+            gap: 7px;
+          }
+
           .rnc-header__buttons {
-            gap: 8px;
+            gap: 6px;
           }
 
-          .rnc-header__avatar {
-            width: 40px;
-            height: 40px;
-            flex-basis: 40px;
+          .rnc-header .rnc-header__button--ghost {
+            min-width: 54px;
+            padding: 0 8px;
+            font-size: 8px;
           }
 
-          .rnc-header__button {
-            min-width: 66px;
-            padding-inline: 12px;
+          .rnc-header .rnc-header__menu {
+            width: 39px;
+            min-width: 39px;
+          }
+        }
+
+        @media (max-width: 330px) {
+          .rnc-header__brand-text span {
+            display: none;
           }
 
-          .rnc-header__menu {
-            width: 48px;
-            min-width: 48px;
+          .rnc-header__logo {
+            width: 42px;
+            height: 42px;
+            flex-basis: 42px;
           }
         }
       `}</style>

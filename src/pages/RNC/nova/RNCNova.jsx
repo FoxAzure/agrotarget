@@ -24,8 +24,17 @@ const EMPTY_FORM = {
 const loadImage = (file) => new Promise((resolve, reject) => {
   const url = URL.createObjectURL(file);
   const image = new Image();
-  image.onload = () => { URL.revokeObjectURL(url); resolve(image); };
-  image.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Imagem inválida.')); };
+
+  image.onload = () => {
+    URL.revokeObjectURL(url);
+    resolve(image);
+  };
+
+  image.onerror = () => {
+    URL.revokeObjectURL(url);
+    reject(new Error('Imagem inválida.'));
+  };
+
   image.src = url;
 });
 
@@ -35,9 +44,15 @@ const compressImage = async (file) => {
   const canvas = document.createElement('canvas');
   canvas.width = Math.max(1, Math.round(image.width * scale));
   canvas.height = Math.max(1, Math.round(image.height * scale));
-  canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('Não foi possível preparar a imagem para compactação.');
+
+  context.drawImage(image, 0, 0, canvas.width, canvas.height);
+
   const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/webp', 0.72));
   if (!blob) throw new Error('Não foi possível compactar a imagem.');
+
   return blob;
 };
 
@@ -71,21 +86,26 @@ const RNCNova = () => {
 
   useEffect(() => {
     if (!user?.id || !canCreateRNC) return;
+
     const loadPage = async () => {
       setLoadingPage(true);
       setError('');
+
       const [areasResult, tagsResult] = await Promise.all([
         supabase.rpc('rnc_listar_areas_ativas', { p_usuario_id: user.id }),
         supabase.rpc('rnc_listar_tags_publico'),
       ]);
+
       if (areasResult.error) setError('Não foi possível carregar as áreas.');
       if (tagsResult.error) setError((current) => current || 'Não foi possível carregar as tags.');
+
       setAreas(areasResult.data || []);
       setAvailableTags([...(tagsResult.data || [])].sort((a, b) =>
         String(a.nome || '').localeCompare(String(b.nome || ''), 'pt-BR', { sensitivity: 'base' })
       ));
       setLoadingPage(false);
     };
+
     loadPage();
   }, [user?.id, canCreateRNC]);
 
@@ -94,15 +114,23 @@ const RNCNova = () => {
     previewsRef.current.forEach((item) => URL.revokeObjectURL(item.preview));
   }, []);
 
-  useEffect(() => { previewsRef.current = images; }, [images]);
+  useEffect(() => {
+    previewsRef.current = images;
+  }, [images]);
 
   useEffect(() => {
     if (!isTagModalOpen) return undefined;
+
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     window.setTimeout(() => tagSearchRef.current?.focus(), 30);
-    const handleKeyDown = (event) => { if (event.key === 'Escape') setTagModalOpen(false); };
+
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') setTagModalOpen(false);
+    };
+
     window.addEventListener('keydown', handleKeyDown);
+
     return () => {
       document.body.style.overflow = previousOverflow;
       window.removeEventListener('keydown', handleKeyDown);
@@ -124,16 +152,29 @@ const RNCNova = () => {
     const list = term
       ? availableTags.filter((tag) => String(tag.nome || '').toLocaleLowerCase('pt-BR').includes(term))
       : availableTags;
+
     return [...list].sort((a, b) =>
       String(a.nome || '').localeCompare(String(b.nome || ''), 'pt-BR', { sensitivity: 'base' })
     );
   }, [availableTags, tagSearch]);
 
-  const handleChange = ({ target: { name, value } }) => setForm((current) => ({ ...current, [name]: value }));
-  const openTagModal = () => { setTagSearch(''); setTagModalOpen(true); };
-  const closeTagModal = () => { setTagSearch(''); setTagModalOpen(false); };
+  const handleChange = ({ target: { name, value } }) => {
+    setForm((current) => ({ ...current, [name]: value }));
+  };
+
+  const openTagModal = () => {
+    setTagSearch('');
+    setTagModalOpen(true);
+  };
+
+  const closeTagModal = () => {
+    setTagSearch('');
+    setTagModalOpen(false);
+  };
+
   const toggleTag = (tagId) => {
     const numericId = Number(tagId);
+
     setSelectedTagIds((current) => current.includes(numericId)
       ? current.filter((item) => item !== numericId)
       : [...current, numericId]);
@@ -144,13 +185,20 @@ const RNCNova = () => {
     setSelectedField(null);
     setShowFieldOptions(true);
     window.clearTimeout(searchTimer.current);
-    if (!value.trim()) { setFieldOptions([]); return; }
+
+    if (!value.trim()) {
+      setFieldOptions([]);
+      return;
+    }
+
     searchTimer.current = window.setTimeout(async () => {
       setSearchingFields(true);
+
       const { data, error: fieldError } = await supabase.rpc('rnc_buscar_campos', {
         p_usuario_id: user.id,
         p_busca: value.trim(),
       });
+
       setFieldOptions(fieldError ? [] : data || []);
       setSearchingFields(false);
     }, 280);
@@ -163,16 +211,32 @@ const RNCNova = () => {
     setShowFieldOptions(false);
   };
 
-  const clearField = () => { setSelectedField(null); setFieldSearch(''); setFieldOptions([]); };
+  const clearField = () => {
+    setSelectedField(null);
+    setFieldSearch('');
+    setFieldOptions([]);
+  };
 
   const handleImages = (event) => {
     const files = Array.from(event.target.files || []);
     event.target.value = '';
     setError('');
-    if (images.length + files.length > MAX_IMAGES) { setError('Você pode anexar no máximo 3 imagens por RNC.'); return; }
+
+    if (images.length + files.length > MAX_IMAGES) {
+      setError('Você pode anexar no máximo 3 imagens por RNC.');
+      return;
+    }
+
     const invalid = files.find((file) => !file.type.startsWith('image/') || file.size > MAX_SOURCE_SIZE);
-    if (invalid) { setError('Use imagens JPG, PNG ou WebP com até 12 MB cada.'); return; }
-    setImages((current) => [...current, ...files.map((file) => ({ file, preview: URL.createObjectURL(file) }))]);
+    if (invalid) {
+      setError('Use imagens JPG, PNG ou WebP com até 12 MB cada.');
+      return;
+    }
+
+    setImages((current) => [...current, ...files.map((file) => ({
+      file,
+      preview: URL.createObjectURL(file),
+    }))]);
   };
 
   const removeImage = (index) => {
@@ -184,24 +248,38 @@ const RNCNova = () => {
 
   const uploadImages = async (registroId) => {
     const paths = [];
+
     for (let index = 0; index < images.length; index += 1) {
       const compressed = await compressImage(images[index].file);
-      if (compressed.size > 1024 * 1024) throw new Error(`A imagem ${index + 1} permaneceu acima de 1 MB após a compactação.`);
+
+      if (compressed.size > 1024 * 1024) {
+        throw new Error(`A imagem ${index + 1} permaneceu acima de 1 MB após a compactação.`);
+      }
+
       const random = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${index}`;
       const path = `rnc/${registroId}/${random}.webp`;
       const { error: uploadError } = await supabase.storage.from('rnc-imagens').upload(path, compressed, {
-        contentType: 'image/webp', cacheControl: '31536000', upsert: false,
+        contentType: 'image/webp',
+        cacheControl: '31536000',
+        upsert: false,
       });
+
       if (uploadError) throw uploadError;
       paths.push(path);
     }
+
     return paths;
   };
 
   const handleSubmit = async (event) => {
     event.preventDefault();
     setError('');
-    if (form.desc_rnc.trim().length < 5) { setError('A descrição deve ter pelo menos 5 caracteres.'); return; }
+
+    if (form.desc_rnc.trim().length < 5) {
+      setError('A descrição deve ter pelo menos 5 caracteres.');
+      return;
+    }
+
     setSaving(true);
     let registroId = null;
     let uploadedPaths = [];
@@ -217,6 +295,7 @@ const RNCNova = () => {
         p_desc_rnc: form.desc_rnc.trim(),
         p_responsavel: form.responsavel.trim() || null,
       });
+
       if (createError) throw createError;
       registroId = Number(data);
 
@@ -235,17 +314,31 @@ const RNCNova = () => {
         p_imagens: uploadedPaths,
         p_tags: selectedTagIds,
       });
+
       if (finalizeError) throw finalizeError;
 
-      navigate('/rnc', { replace: true, state: { message: `RNC #${registroId} criada com sucesso.` } });
+      navigate('/rnc', {
+        replace: true,
+        state: { message: `RNC #${registroId} criada com sucesso.` },
+      });
     } catch (submitError) {
       console.error(submitError);
       if (uploadedPaths.length) await supabase.storage.from('rnc-imagens').remove(uploadedPaths);
       setError(submitError.message || 'Não foi possível registrar a RNC.');
-    } finally { setSaving(false); }
+    } finally {
+      setSaving(false);
+    }
   };
 
-  if (authLoading || !user || !canCreateRNC || loadingPage) return <div className="rnc-nova-loading">Validando acesso...</div>;
+  if (authLoading || !user || !canCreateRNC || loadingPage) {
+    return (
+      <div className="rnc-nova-loading">
+        <span className="rnc-nova-loading__spinner" aria-hidden="true" />
+        <strong>Validando acesso</strong>
+        <small>Preparando o formulário de registro.</small>
+      </div>
+    );
+  }
 
   return (
     <div className="rnc-nova-page">
@@ -254,87 +347,335 @@ const RNCNova = () => {
 
       <main className="rnc-nova-main">
         <section className="rnc-nova-heading">
-          <div><span>Nova ocorrência</span><h1>Registrar RNC</h1><p>Preencha os dados conhecidos. Apenas a descrição é obrigatória.</p></div>
-          <button type="button" onClick={() => navigate('/rnc')}>Voltar</button>
+          <div className="rnc-nova-heading__copy">
+            <span className="rnc-nova-eyebrow">QUALIDADE AGRÍCOLA · NOVO REGISTRO</span>
+            <h1>Registrar RNC</h1>
+            <p>Registre a ocorrência com as informações disponíveis. Apenas a descrição é obrigatória.</p>
+          </div>
+
+          <button type="button" className="rnc-nova-heading__back" onClick={() => navigate('/rnc')}>
+            <span aria-hidden="true">←</span>
+            Voltar para ocorrências
+          </button>
         </section>
 
-        {error && <div className="rnc-nova-error" role="alert">{error}</div>}
+        {error && (
+          <div className="rnc-nova-error" role="alert">
+            <span className="rnc-nova-error__icon" aria-hidden="true">!</span>
+            <span>{error}</span>
+          </div>
+        )}
 
         <form className="rnc-nova-form" onSubmit={handleSubmit}>
           <section className="rnc-nova-panel">
-            <div className="rnc-nova-panel__head"><strong>Identificação da ocorrência</strong><span>Dados gerais</span></div>
+            <div className="rnc-nova-panel__head">
+              <div className="rnc-nova-panel__title-group">
+                <span className="rnc-nova-panel__index">01</span>
+                <div>
+                  <small>IDENTIFICAÇÃO</small>
+                  <strong>Dados da ocorrência</strong>
+                </div>
+              </div>
+              <span className="rnc-nova-panel__badge">Dados gerais</span>
+            </div>
+
             <div className="rnc-nova-grid">
-              <label><span>Data da ocorrência</span><input type="date" name="data_ocorrencia" value={form.data_ocorrencia} max={todayIso()} onChange={handleChange} /></label>
-              <label><span>Área</span><select name="id_area" value={form.id_area} onChange={handleChange}><option value="">Selecione, se aplicável</option>{areas.map((item) => <option key={item.id} value={item.id}>{item.area}</option>)}</select></label>
+              <label>
+                <span>Data da ocorrência</span>
+                <input
+                  type="date"
+                  name="data_ocorrencia"
+                  value={form.data_ocorrencia}
+                  max={todayIso()}
+                  onChange={handleChange}
+                />
+              </label>
+
+              <label>
+                <span>Área</span>
+                <select name="id_area" value={form.id_area} onChange={handleChange}>
+                  <option value="">Selecione, se aplicável</option>
+                  {areas.map((item) => (
+                    <option key={item.id} value={item.id}>{item.area}</option>
+                  ))}
+                </select>
+              </label>
+
               <label className="rnc-nova-field-search">
                 <span>Campo</span>
-                <div className="rnc-nova-field-input"><input value={fieldSearch} onChange={(event) => handleFieldSearch(event.target.value)} onFocus={() => setShowFieldOptions(true)} placeholder="Digite o código ou nome do campo" autoComplete="off" />{fieldSearch && <button type="button" onClick={clearField}>×</button>}</div>
-                {showFieldOptions && fieldSearch.trim() && <div className="rnc-nova-field-options">{searchingFields ? <div className="rnc-nova-field-empty">Pesquisando...</div> : fieldOptions.length ? fieldOptions.map((item) => <button type="button" key={item.cod_campo} onClick={() => selectField(item)}><strong>{item.cod_campo}</strong><span>{item.campo}</span>{item.setor && <small>{item.setor}</small>}</button>) : <div className="rnc-nova-field-empty">Nenhum campo encontrado.</div>}</div>}
+                <div className={`rnc-nova-field-input${selectedField ? ' is-selected' : ''}`}>
+                  <input
+                    value={fieldSearch}
+                    onChange={(event) => handleFieldSearch(event.target.value)}
+                    onFocus={() => setShowFieldOptions(true)}
+                    placeholder="Digite o código ou nome do campo"
+                    autoComplete="off"
+                    aria-autocomplete="list"
+                    aria-expanded={showFieldOptions && Boolean(fieldSearch.trim())}
+                  />
+                  {fieldSearch && (
+                    <button type="button" onClick={clearField} aria-label="Limpar campo selecionado">×</button>
+                  )}
+                </div>
+
+                {showFieldOptions && fieldSearch.trim() && (
+                  <div className="rnc-nova-field-options" role="listbox">
+                    {searchingFields ? (
+                      <div className="rnc-nova-field-empty">Pesquisando campos...</div>
+                    ) : fieldOptions.length ? (
+                      fieldOptions.map((item) => (
+                        <button
+                          type="button"
+                          role="option"
+                          aria-selected={selectedField?.cod_campo === item.cod_campo}
+                          key={item.cod_campo}
+                          onClick={() => selectField(item)}
+                        >
+                          <strong>{item.cod_campo}</strong>
+                          <span>{item.campo}</span>
+                          {item.setor && <small>{item.setor}</small>}
+                        </button>
+                      ))
+                    ) : (
+                      <div className="rnc-nova-field-empty">Nenhum campo encontrado.</div>
+                    )}
+                  </div>
+                )}
+                {selectedField && <small className="rnc-nova-field-confirmation">Campo selecionado</small>}
               </label>
-              <label><span>Responsável</span><input name="responsavel" value={form.responsavel} onChange={handleChange} maxLength={150} placeholder="Pessoa, equipe ou área responsável" /></label>
+
+              <label>
+                <span>Responsável</span>
+                <input
+                  name="responsavel"
+                  value={form.responsavel}
+                  onChange={handleChange}
+                  maxLength={150}
+                  placeholder="Pessoa, equipe ou área responsável"
+                />
+              </label>
             </div>
           </section>
 
           <section className="rnc-nova-panel">
-            <div className="rnc-nova-panel__head"><strong>Tags</strong><span>{selectedTagIds.length} selecionada(s)</span></div>
+            <div className="rnc-nova-panel__head">
+              <div className="rnc-nova-panel__title-group">
+                <span className="rnc-nova-panel__index">02</span>
+                <div>
+                  <small>CLASSIFICAÇÃO</small>
+                  <strong>Tags da ocorrência</strong>
+                </div>
+              </div>
+              <span className="rnc-nova-panel__badge">{selectedTagIds.length} selecionada(s)</span>
+            </div>
+
             <div className="rnc-nova-tags-summary">
               <div className="rnc-nova-tags-summary__content">
                 {selectedTags.length === 0 ? (
-                  <div className="rnc-nova-tags-summary__empty"><strong>Nenhuma tag adicionada</strong><span>Use as tags para classificar e localizar a ocorrência.</span></div>
+                  <div className="rnc-nova-tags-summary__empty">
+                    <span className="rnc-nova-tags-summary__empty-icon" aria-hidden="true">＋</span>
+                    <div>
+                      <strong>Nenhuma tag adicionada</strong>
+                      <span>Classifique a ocorrência para facilitar a consulta e a identificação posterior.</span>
+                    </div>
+                  </div>
                 ) : (
                   <div className="rnc-nova-tags-summary__selected">
-                    {selectedTags.map((tag) => <button type="button" key={tag.id} style={{ '--tag-color': tag.cor || '#64748B' }} onClick={() => toggleTag(tag.id)} title={`Remover tag ${tag.nome}`}><span>{tag.nome}</span><b>×</b></button>)}
+                    {selectedTags.map((tag) => (
+                      <button
+                        type="button"
+                        key={tag.id}
+                        style={{ '--tag-color': tag.cor || '#64748B' }}
+                        onClick={() => toggleTag(tag.id)}
+                        title={`Remover tag ${tag.nome}`}
+                      >
+                        <span>{tag.nome}</span>
+                        <b>×</b>
+                      </button>
+                    ))}
                   </div>
                 )}
               </div>
-              <button type="button" className="rnc-nova-tags-summary__add" onClick={openTagModal}>{selectedTags.length ? 'Gerenciar tags' : 'Adicionar tags'}</button>
+
+              <button type="button" className="rnc-nova-tags-summary__add" onClick={openTagModal}>
+                <span aria-hidden="true">＋</span>
+                {selectedTags.length ? 'Gerenciar tags' : 'Adicionar tags'}
+              </button>
             </div>
           </section>
 
           <section className="rnc-nova-panel">
-            <div className="rnc-nova-panel__head"><strong>Descrição da RNC</strong><span>Obrigatório</span></div>
-            <label className="rnc-nova-description"><span>Descreva a não conformidade encontrada</span><textarea name="desc_rnc" value={form.desc_rnc} onChange={handleChange} minLength={5} maxLength={2000} required /><small>{form.desc_rnc.length}/2000</small></label>
+            <div className="rnc-nova-panel__head">
+              <div className="rnc-nova-panel__title-group">
+                <span className="rnc-nova-panel__index">03</span>
+                <div>
+                  <small>RELATO</small>
+                  <strong>Descrição da RNC</strong>
+                </div>
+              </div>
+              <span className="rnc-nova-panel__badge is-required">Obrigatório</span>
+            </div>
+
+            <label className="rnc-nova-description">
+              <span>Descreva a não conformidade encontrada</span>
+              <textarea
+                name="desc_rnc"
+                value={form.desc_rnc}
+                onChange={handleChange}
+                minLength={5}
+                maxLength={2000}
+                required
+                placeholder="Descreva o que foi identificado, onde ocorreu e quais condições foram observadas..."
+              />
+              <div className="rnc-nova-description__meta">
+                <small>Informe os detalhes relevantes para a compreensão da ocorrência.</small>
+                <small className={form.desc_rnc.length > 1800 ? 'is-limit' : ''}>{form.desc_rnc.length}/2000</small>
+              </div>
+            </label>
           </section>
 
           <section className="rnc-nova-panel">
-            <div className="rnc-nova-panel__head"><strong>Imagens</strong><span>Até 3 fotos</span></div>
+            <div className="rnc-nova-panel__head">
+              <div className="rnc-nova-panel__title-group">
+                <span className="rnc-nova-panel__index">04</span>
+                <div>
+                  <small>EVIDÊNCIAS</small>
+                  <strong>Imagens da ocorrência</strong>
+                </div>
+              </div>
+              <span className="rnc-nova-panel__badge">{images.length}/{MAX_IMAGES} imagens</span>
+            </div>
+
             <div className="rnc-nova-images">
-              <label className="rnc-nova-upload"><input type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={handleImages} disabled={images.length >= MAX_IMAGES || saving} /><strong>Selecionar imagens</strong><small>JPG, PNG ou WebP. O sistema compactará para WebP.</small></label>
-              {images.length > 0 && <div className="rnc-nova-image-grid">{images.map((item, index) => <div className="rnc-nova-image" key={item.preview}><img src={item.preview} alt={`Prévia ${index + 1}`} /><button type="button" onClick={() => removeImage(index)}>Remover</button></div>)}</div>}
+              <label className={`rnc-nova-upload${images.length >= MAX_IMAGES ? ' is-disabled' : ''}`}>
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  multiple
+                  onChange={handleImages}
+                  disabled={images.length >= MAX_IMAGES || saving}
+                />
+                <span className="rnc-nova-upload__icon" aria-hidden="true">＋</span>
+                <strong>{images.length >= MAX_IMAGES ? 'Limite de imagens atingido' : 'Selecionar imagens'}</strong>
+                <small>JPG, PNG ou WebP · Até 12 MB por arquivo · Compactação automática</small>
+                <span className="rnc-nova-upload__action">Procurar arquivos</span>
+              </label>
+
+              {images.length > 0 && (
+                <div className="rnc-nova-image-grid">
+                  {images.map((item, index) => (
+                    <div className="rnc-nova-image" key={item.preview}>
+                      <img src={item.preview} alt={`Prévia da imagem ${index + 1}`} />
+                      <div className="rnc-nova-image__footer">
+                        <span>Imagem {String(index + 1).padStart(2, '0')}</span>
+                        <button type="button" onClick={() => removeImage(index)} disabled={saving}>
+                          Remover
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </section>
 
           <section className="rnc-nova-review">
-            <div><strong>Registro realizado por</strong><span>{user.nick}</span></div>
-            <div className="rnc-nova-actions"><button type="button" onClick={() => navigate('/rnc')} disabled={saving}>Cancelar</button><button type="submit" className="is-primary" disabled={saving}>{saving ? 'Compactando e enviando...' : 'Registrar RNC'}</button></div>
+            <div className="rnc-nova-review__identity">
+              <span className="rnc-nova-review__avatar" aria-hidden="true">{String(user.nick || 'U').trim().charAt(0).toUpperCase()}</span>
+              <div>
+                <small>REGISTRO REALIZADO POR</small>
+                <strong>{user.nick || 'Usuário identificado'}</strong>
+                <span>Confira as informações antes de registrar a ocorrência.</span>
+              </div>
+            </div>
+
+            <div className="rnc-nova-actions">
+              <button type="button" onClick={() => navigate('/rnc')} disabled={saving}>Cancelar</button>
+              <button type="submit" className="is-primary" disabled={saving}>
+                {saving ? (
+                  <><span className="rnc-nova-button-spinner" aria-hidden="true" />Compactando e enviando...</>
+                ) : (
+                  <><span aria-hidden="true">✓</span>Registrar RNC</>
+                )}
+              </button>
+            </div>
           </section>
         </form>
       </main>
 
       {isTagModalOpen && (
-        <div className="rnc-nova-tag-modal" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) closeTagModal(); }}>
+        <div
+          className="rnc-nova-tag-modal"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) closeTagModal();
+          }}
+        >
           <section className="rnc-nova-tag-modal__dialog" role="dialog" aria-modal="true" aria-labelledby="rnc-nova-tag-title">
             <header className="rnc-nova-tag-modal__head">
-              <div><span>Classificação da ocorrência</span><h2 id="rnc-nova-tag-title">Adicionar tags</h2><p>Clique em uma tag para adicionar ou remover da nova RNC.</p></div>
+              <div>
+                <span>CLASSIFICAÇÃO DA OCORRÊNCIA</span>
+                <h2 id="rnc-nova-tag-title">Adicionar tags</h2>
+                <p>Selecione uma ou mais classificações para esta RNC.</p>
+              </div>
               <button type="button" onClick={closeTagModal} aria-label="Fechar modal">×</button>
             </header>
+
             <div className="rnc-nova-tag-modal__search">
-              <input ref={tagSearchRef} type="search" value={tagSearch} onChange={(event) => setTagSearch(event.target.value)} placeholder="Buscar tag pelo nome..." aria-label="Buscar tag" />
-              <span>{filteredTags.length} encontrada(s)</span>
+              <label>
+                <span>Buscar classificação</span>
+                <input
+                  ref={tagSearchRef}
+                  type="search"
+                  value={tagSearch}
+                  onChange={(event) => setTagSearch(event.target.value)}
+                  placeholder="Digite o nome da tag..."
+                  aria-label="Buscar tag"
+                />
+              </label>
+              <span className="rnc-nova-tag-modal__result-count">{filteredTags.length} encontrada(s)</span>
             </div>
+
             <div className="rnc-nova-tag-modal__body">
               {filteredTags.length ? (
                 <div className="rnc-nova-tag-modal__grid">
                   {filteredTags.map((tag) => {
                     const selected = selectedTagIds.includes(Number(tag.id));
-                    return <button type="button" key={tag.id} className={selected ? 'is-selected' : ''} style={{ '--tag-color': tag.cor || '#64748B' }} onClick={() => toggleTag(tag.id)} aria-pressed={selected}><span>{tag.nome}</span><b>{selected ? '✓' : '+'}</b></button>;
+
+                    return (
+                      <button
+                        type="button"
+                        key={tag.id}
+                        className={selected ? 'is-selected' : ''}
+                        style={{ '--tag-color': tag.cor || '#64748B' }}
+                        onClick={() => toggleTag(tag.id)}
+                        aria-pressed={selected}
+                      >
+                        <span className="rnc-nova-tag-modal__dot" />
+                        <span>{tag.nome}</span>
+                        <b>{selected ? '✓' : '+'}</b>
+                      </button>
+                    );
                   })}
                 </div>
-              ) : <div className="rnc-nova-tag-modal__empty">Nenhuma tag corresponde à busca.</div>}
+              ) : (
+                <div className="rnc-nova-tag-modal__empty">Nenhuma tag corresponde à busca.</div>
+              )}
             </div>
+
             <footer className="rnc-nova-tag-modal__footer">
-              <div><strong>{selectedTagIds.length}</strong><span>tag(s) selecionada(s)</span></div>
-              <div>{selectedTagIds.length > 0 && <button type="button" className="is-clear" onClick={() => setSelectedTagIds([])}>Limpar seleção</button>}<button type="button" className="is-confirm" onClick={closeTagModal}>Concluir</button></div>
+              <div>
+                <strong>{selectedTagIds.length}</strong>
+                <span>tag(s) selecionada(s)</span>
+              </div>
+              <div>
+                {selectedTagIds.length > 0 && (
+                  <button type="button" className="is-clear" onClick={() => setSelectedTagIds([])}>
+                    Limpar seleção
+                  </button>
+                )}
+                <button type="button" className="is-confirm" onClick={closeTagModal}>Concluir</button>
+              </div>
             </footer>
           </section>
         </div>
