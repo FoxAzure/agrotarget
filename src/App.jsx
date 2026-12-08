@@ -51,6 +51,7 @@ import RNCPlano from './pages/RNC/plano/RNCPlano';
 import RNCRelatorio from './pages/RNC/relatorio/RNCRelatoiro';
 import RNCConcluir from './pages/RNC/concluir/RNCConcluir';
 import RNCGerenciar from './pages/RNC/gerenciar/RNCGerenciar';
+import RNCDash from './pages/RNC/dash/RNCDash';
 
 
 import CUCHome from './pages/CUC/CUCHome';
@@ -166,6 +167,7 @@ function App() {
 
         <Route path="/rnc/editar/:id" element={<RNCEditar />} />
         <Route path="/rnc/relatorios" element={<RNCRelatorio />} />
+        <Route path="/rnc/apresentacao" element={<RNCDash />} />
         <Route path="/rnc/concluir" element={<RNCConcluir />} />
 
         <Route

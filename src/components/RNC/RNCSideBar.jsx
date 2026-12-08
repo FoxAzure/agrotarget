@@ -11,6 +11,7 @@ const RNCSideBar = ({ isOpen, onClose }) => {
   const menuItems = [
     { label: 'RNC - Não Conformidade', path: '/rnc', visible: true },
     { label: 'Relatórios', path: '/rnc/relatorios', visible: Boolean(user) },
+    { label: 'Apresentação', path: '/rnc/apresentacao', visible: Boolean(user) },
     { label: 'Acompanhamento', path: '/rnc/acompanhamento', visible: Boolean(user) },
     { label: 'Gerenciar RNCs', path: '/rnc/gerenciar-rnc', visible: isAdmin },
     { label: 'Gerenciar Usuários', path: '/rnc/usuarios', visible: isAdmin },
