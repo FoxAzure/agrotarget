@@ -9,9 +9,9 @@ const TABLE_FIELDS = 'tb_q_campos';
 const PAGE_SIZE = 1000;
 
 const TABS = [
-  { id: 'solicitado', label: 'Solicitado', eyebrow: 'SOLICITAÇÕES', title: 'Avaliações solicitadas' },
-  { id: 'realizado', label: 'Realizado', eyebrow: 'AVALIAÇÕES', title: 'Avaliações realizadas' },
-  { id: 'pendente', label: 'Pendente', eyebrow: 'ACOMPANHAMENTO', title: 'Campos pendentes' },
+  { id: 'solicitado', label: 'Solicitações', title: 'Solicitações' },
+  { id: 'realizado', label: 'Realizado', title: 'Avaliações Realizadas' },
+  { id: 'pendente', label: 'Pendente', title: 'Campos pendentes' },
 ];
 
 const FIELD_SEARCH_COLUMNS =
@@ -80,6 +80,52 @@ const formatMetric = (value, digits = 2) => {
 const formatInteger = (value) => {
   const number = toNumber(value);
   return number == null ? '—' : Math.round(number).toLocaleString('pt-BR');
+};
+
+const normalizeSearchText = (value) => normalizeText(value)
+  .normalize('NFD')
+  .replace(/[\u0300-\u036f]/g, '')
+  .toLocaleLowerCase('pt-BR');
+
+const matchesFieldSearch = (query, ...values) => {
+  const term = normalizeSearchText(query);
+  if (!term) return true;
+  const haystack = normalizeSearchText(values.filter((value) => value != null).join(' '));
+  return haystack.includes(term);
+};
+
+const getDaysSinceRelease = (value) => {
+  if (!value) return null;
+  const [year, month, day] = String(value).slice(0, 10).split('-').map(Number);
+  if (![year, month, day].every(Number.isFinite)) return null;
+  const releasedAt = Date.UTC(year, month - 1, day);
+  const [todayYear, todayMonth, todayDay] = getBrowserToday().split('-').map(Number);
+  const today = Date.UTC(todayYear, todayMonth - 1, todayDay);
+  return Math.max(0, Math.floor((today - releasedAt) / 86400000));
+};
+
+const mixHex = (start, end, amount) => {
+  const a = start.match(/[0-9a-f]{2}/gi).map((part) => parseInt(part, 16));
+  const b = end.match(/[0-9a-f]{2}/gi).map((part) => parseInt(part, 16));
+  const mixed = a.map((value, index) => Math.round(value + (b[index] - value) * amount));
+  return `#${mixed.map((value) => value.toString(16).padStart(2, '0')).join('')}`;
+};
+
+const getDaysBadgeStyle = (days, maxDays, rowCount) => {
+  if (days == null) return undefined;
+  if (rowCount === 1) {
+    return { backgroundColor: '#fff3cb', color: '#80610a', borderColor: '#ead58c' };
+  }
+  if (!maxDays) {
+    return { backgroundColor: '#e5f4e9', color: '#216b3b', borderColor: '#c7e4cf' };
+  }
+  const ratio = Math.max(0, Math.min(1, days / maxDays));
+  const backgroundColor = ratio <= 0.5
+    ? mixHex('#e5f4e9', '#fff1c7', ratio * 2)
+    : mixHex('#fff1c7', '#f8dada', (ratio - 0.5) * 2);
+  const borderColor = ratio < 0.5 ? '#c8e3cf' : ratio < 1 ? '#eadb9c' : '#edc4c4';
+  const color = ratio < 0.5 ? '#216b3b' : ratio < 1 ? '#80610a' : '#9b3636';
+  return { backgroundColor, color, borderColor };
 };
 
 // Faixas de desempenho definidas para os indicadores CUC.
@@ -200,7 +246,7 @@ const buildRequestIndex = (rows) => {
 
 /**
  * Próxima avaliação = maior número já concluído + 1.
- * Uma solicitação ainda não encontrada na View reserva seu número e impede
+ * Uma solicitação ainda não encontrada na base de avaliações reserva seu número e impede
  * uma segunda solicitação concorrente para o mesmo campo/ano.
  */
 const getAssessmentState = (code, year, evaluationIndex, requestIndex) => {
@@ -388,119 +434,154 @@ function CUCRequestModal({
     >
       <section className="cuc-home__request-modal" role="dialog" aria-modal="true" aria-labelledby="cuc-request-title">
         <header className="cuc-home__modal-head">
-          <div>
-            <span>PROGRAMAÇÃO DE AVALIAÇÃO</span>
-            <h2 id="cuc-request-title">Solicitar CUC</h2>
-            <p>Selecione o campo e informe quando ele estará disponível para avaliação.</p>
+          <div className="cuc-home__modal-heading-group">
+            <span className="cuc-home__modal-heading-icon" aria-hidden="true">CUC</span>
+            <div className="cuc-home__modal-heading-copy">
+              <span className="cuc-home__modal-kicker">NOVA PROGRAMAÇÃO</span>
+              <h2 id="cuc-request-title">Solicitar avaliação</h2>
+              <p>Informe o campo e a data em que estará liberado.</p>
+            </div>
           </div>
           <button type="button" onClick={onClose} disabled={saving} aria-label="Fechar modal">×</button>
         </header>
 
         <form className="cuc-home__request-form" onSubmit={handleSubmit}>
-          <div className="cuc-home__field-picker">
-            <label htmlFor="cuc-field-search">CAMPO</label>
-            <div className={`cuc-home__field-search ${selectedField ? 'has-selection' : ''}`}>
-              <input
-                id="cuc-field-search"
-                type="search"
-                value={fieldSearch}
-                onChange={(event) => {
-                  setFieldSearch(event.target.value);
-                  setSelectedField(null);
-                  setConfirmedNonDrip(false);
-                  setSaveError('');
-                }}
-                placeholder="Digite o código ou nome do campo..."
-                autoComplete="off"
-                autoFocus
-              />
-              {selectedField && (
-                <button type="button" onClick={clearField} aria-label="Limpar campo selecionado">×</button>
+          <section className="cuc-home__request-section">
+            <div className="cuc-home__request-section-head">
+              <span>01</span>
+              <div>
+                <strong>Campo para avaliação</strong>
+                <small>Pesquise pelo código ou nome do campo.</small>
+              </div>
+            </div>
+
+            <div className="cuc-home__field-picker">
+              <label htmlFor="cuc-field-search">LOCALIZAR CAMPO</label>
+              <div className={`cuc-home__field-search ${selectedField ? 'has-selection' : ''}`}>
+                <input
+                  id="cuc-field-search"
+                  type="search"
+                  value={fieldSearch}
+                  onChange={(event) => {
+                    setFieldSearch(event.target.value);
+                    setSelectedField(null);
+                    setConfirmedNonDrip(false);
+                    setSaveError('');
+                  }}
+                  placeholder="Digite o código ou nome do campo..."
+                  autoComplete="off"
+                  autoFocus
+                />
+                {selectedField && (
+                  <button type="button" onClick={clearField} aria-label="Limpar campo selecionado">×</button>
+                )}
+              </div>
+
+              <small className={`cuc-home__field-help-line ${fieldSearchError ? 'is-error' : ''}`} aria-live="polite">
+                {fieldSearchError || (fieldSearchLoading
+                  ? 'Pesquisando campos...'
+                  : selectedField
+                    ? 'Campo selecionado. Confira os dados abaixo.'
+                    : fieldSearch.trim().length < 2
+                      ? 'Digite pelo menos 2 caracteres para pesquisar.'
+                      : fieldResults.length === 0
+                        ? 'Nenhum campo encontrado.'
+                        : ' ')}
+              </small>
+
+              {!selectedField && fieldResults.length > 0 && (
+                <div className="cuc-home__field-results">
+                  {fieldResults.map((field) => (
+                    <button type="button" key={`${field.cod_campo}-${field.descricao}`} onClick={() => selectField(field)}>
+                      <strong>{normalizeCode(field.cod_campo)} — {normalizeUpper(field.descricao)}</strong>
+                      <small>{normalizeUpper(field.regiao_agricola || 'DEPA NÃO INFORMADA')} · {normalizeUpper(field.setor || 'SETOR NÃO INFORMADO')} · {normalizeUpper(field.tipo_irrigacao || 'IRRIGAÇÃO NÃO INFORMADA')}</small>
+                    </button>
+                  ))}
+                </div>
               )}
             </div>
 
-            {!selectedField && fieldSearch.trim().length < 2 && (
-              <small className="cuc-home__field-help">Digite pelo menos 2 caracteres para pesquisar.</small>
-            )}
-            {fieldSearchLoading && <small className="cuc-home__field-help">PESQUISANDO CAMPOS...</small>}
-            {fieldSearchError && <small className="cuc-home__inline-error">{fieldSearchError}</small>}
-
-            {!selectedField && fieldResults.length > 0 && (
-              <div className="cuc-home__field-results">
-                {fieldResults.map((field) => (
-                  <button type="button" key={`${field.cod_campo}-${field.descricao}`} onClick={() => selectField(field)}>
-                    <strong>{normalizeCode(field.cod_campo)} — {normalizeUpper(field.descricao)}</strong>
-                    <small>{normalizeUpper(field.regiao_agricola || 'DEPA NÃO INFORMADA')} · {normalizeUpper(field.setor || 'SETOR NÃO INFORMADO')} · {normalizeUpper(field.tipo_irrigacao || 'IRRIGAÇÃO NÃO INFORMADA')}</small>
-                  </button>
-                ))}
+            {selectedField ? (
+              <div className="cuc-home__selected-field">
+                <div className="cuc-home__selected-field-title">
+                  <div>
+                    <small>CAMPO SELECIONADO</small>
+                    <strong>{normalizeCode(selectedField.cod_campo)} — {normalizeUpper(selectedField.descricao)}</strong>
+                  </div>
+                  <span className={`cuc-home__irrigation ${isDripField(selectedField) ? 'is-drip' : 'is-other'}`}>
+                    {normalizeUpper(selectedField.tipo_irrigacao || 'IRRIGAÇÃO NÃO INFORMADA')}
+                  </span>
+                </div>
+                <div className="cuc-home__selected-field-meta">
+                  <span><small>DEPA</small><b>{normalizeUpper(selectedField.regiao_agricola || '—')}</b></span>
+                  <span><small>SETOR</small><b>{normalizeUpper(selectedField.setor || '—')}</b></span>
+                  <span><small>ÁREA PRODUTIVA</small><b>{formatMetric(selectedField.area_produtiva, 2)} ha</b></span>
+                </div>
+              </div>
+            ) : (
+              <div className="cuc-home__selected-field is-empty" aria-live="polite">
+                <span className="cuc-home__field-placeholder-mark" aria-hidden="true">⌖</span>
+                <div>
+                  <strong>Nenhum campo selecionado</strong>
+                  <small>Os dados do campo aparecerão aqui após a seleção.</small>
+                </div>
               </div>
             )}
-            {!selectedField && !fieldSearchLoading && fieldSearch.trim().length >= 2 && !fieldSearchError && fieldResults.length === 0 && (
-              <small className="cuc-home__field-help">NENHUM CAMPO ENCONTRADO.</small>
-            )}
-          </div>
 
-          {selectedField && (
-            <div className="cuc-home__selected-field">
-              <div className="cuc-home__selected-field-title">
-                <div>
-                  <small>CAMPO SELECIONADO</small>
-                  <strong>{normalizeCode(selectedField.cod_campo)} — {normalizeUpper(selectedField.descricao)}</strong>
-                </div>
-                <span className={`cuc-home__irrigation ${isDripField(selectedField) ? 'is-drip' : 'is-other'}`}>
-                  {normalizeUpper(selectedField.tipo_irrigacao || 'IRRIGAÇÃO NÃO INFORMADA')}
+            {isNonDrip && (
+              <div className="cuc-home__field-warning" role="alert">
+                <strong>CAMPO FORA DO GOTEJAMENTO</strong>
+                <p>Este campo está cadastrado como {normalizeUpper(selectedField.tipo_irrigacao || 'IRRIGAÇÃO NÃO INFORMADA')}. Confirme se deseja continuar.</p>
+                <label>
+                  <input type="checkbox" checked={confirmedNonDrip} onChange={(event) => setConfirmedNonDrip(event.target.checked)} />
+                  Estou ciente e desejo solicitar a avaliação deste campo.
+                </label>
+              </div>
+            )}
+          </section>
+
+          <section className="cuc-home__request-section cuc-home__request-section--schedule">
+            <div className="cuc-home__request-section-head">
+              <span>02</span>
+              <div>
+                <strong>Liberação e avaliação</strong>
+                <small>Defina a data prevista para disponibilidade do campo.</small>
+              </div>
+            </div>
+
+            <div className="cuc-home__form-grid">
+              <label>
+                <span>LIBERADO PARA AVALIAÇÃO</span>
+                <input type="date" value={dataLiberacao} onChange={(event) => setDataLiberacao(event.target.value)} required />
+              </label>
+              <div className="cuc-home__assessment-preview">
+                <small>AVALIAÇÃO DO ANO</small>
+                <strong>
+                  {assessmentState?.nextNumber && requestYear
+                    ? `${assessmentState.nextNumber}ª AV / ${requestYear}`
+                    : requestYear || '—'}
+                </strong>
+                <span>
+                  {assessmentState?.pendingRequest
+                    ? 'JÁ EXISTE UMA SOLICITAÇÃO'
+                    : selectedField
+                      ? 'Próxima Avaliação'
+                      : 'SELECIONE UM CAMPO'}
                 </span>
               </div>
-              <div className="cuc-home__selected-field-meta">
-                <span><small>DEPA</small><b>{normalizeUpper(selectedField.regiao_agricola || '—')}</b></span>
-                <span><small>SETOR</small><b>{normalizeUpper(selectedField.setor || '—')}</b></span>
-                <span><small>ÁREA PRODUTIVA</small><b>{formatMetric(selectedField.area_produtiva, 2)} ha</b></span>
+            </div>
+
+            {assessmentState?.pendingRequest && (
+              <div className="cuc-home__request-feedback is-warning">
+                <strong>AVALIAÇÃO JÁ SOLICITADA</strong>
+                <span>Esta é a {assessmentState.nextNumber}ª avaliação de {requestYear} e já existe uma solicitação registrada em {formatDate(assessmentState.pendingRequest.criado_em)}.</span>
               </div>
-            </div>
-          )}
+            )}
+          </section>
 
-          {isNonDrip && (
-            <div className="cuc-home__field-warning" role="alert">
-              <strong>ATENÇÃO: CAMPO FORA DO GOTEJAMENTO</strong>
-              <p>Este campo está cadastrado como {normalizeUpper(selectedField.tipo_irrigacao || 'IRRIGAÇÃO NÃO INFORMADA')}. A solicitação poderá ser registrada, mas confirme se deseja prosseguir.</p>
-              <label>
-                <input type="checkbox" checked={confirmedNonDrip} onChange={(event) => setConfirmedNonDrip(event.target.checked)} />
-                Estou ciente e desejo solicitar a avaliação deste campo.
-              </label>
-            </div>
-          )}
-
-          <div className="cuc-home__form-grid">
-            <label>
-              <span>DATA EM QUE O CAMPO ESTARÁ DISPONÍVEL</span>
-              <input type="date" value={dataLiberacao} onChange={(event) => setDataLiberacao(event.target.value)} required />
-            </label>
-            <div className="cuc-home__assessment-preview">
-              <small>AVALIAÇÃO / ANO</small>
-              <strong>
-                {assessmentState?.nextNumber && requestYear
-                  ? `${assessmentState.nextNumber}ª AV / ${requestYear}`
-                  : requestYear || '—'}
-              </strong>
-              <span>
-                {assessmentState?.pendingRequest
-                  ? `JÁ SOLICITADA · ${normalizeUpper(selectedField?.descricao)}`
-                  : selectedField
-                    ? normalizeUpper(selectedField.descricao)
-                    : 'SELECIONE UM CAMPO'}
-              </span>
-            </div>
-          </div>
-
-          {assessmentState?.pendingRequest && (
-            <div className="cuc-home__request-feedback is-warning">
-              <strong>AVALIAÇÃO JÁ SOLICITADA</strong>
-              <span>Esta é a {assessmentState.nextNumber}ª avaliação de {requestYear} e já existe uma solicitação para ela, registrada em {formatDate(assessmentState.pendingRequest.criado_em)}.</span>
-            </div>
-          )}
           <label className="cuc-home__observation">
-            <span>OBSERVAÇÃO INICIAL <small>OPCIONAL</small></span>
-            <textarea value={observacao} onChange={(event) => setObservacao(event.target.value)} rows={3} maxLength={1000} placeholder="Informações adicionais sobre a disponibilidade do campo..." />
+            <span>OBSERVAÇÃO <small>OPCIONAL</small></span>
+            <textarea value={observacao} onChange={(event) => setObservacao(event.target.value)} rows={2} maxLength={1000} placeholder="Adicione alguma informação relevante sobre o campo..." />
           </label>
 
           {saveError && <div className="cuc-home__form-error" role="alert">{saveError}</div>}
@@ -517,6 +598,75 @@ function CUCRequestModal({
   );
 }
 
+function CUCRecordModal({ details, onClose }) {
+  const { type, row } = details;
+  const isRequest = type === 'request';
+
+  useEffect(() => {
+    const handleEscape = (event) => {
+      if (event.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleEscape);
+    return () => window.removeEventListener('keydown', handleEscape);
+  }, [onClose]);
+
+  const days = isRequest ? getDaysSinceRelease(row.data_liberacao) : null;
+  const items = isRequest ? [
+    ['Campo', normalizeUpper(row.campo || '—')],
+    ['Código do campo', normalizeCode(row.codigo) || '—'],
+    ['DEPA', normalizeUpper(row.depa || '—')],
+    ['Setor', normalizeUpper(row.setor || '—')],
+    ['Liberado em', formatDate(row.data_liberacao)],
+    ['Dias após liberação', days == null ? '—' : `${days} dia(s)`],
+    ['Ano', row.ano || '—'],
+    ['Avaliação', `${Number(row.numero_avaliacao) || '—'}ª`],
+    ['Situação', <CUCStatus status={row.situacao_calculada || 'SOLICITADO'} />],
+    ['Observação', normalizeText(row.observacao_inicial) || '—', 'is-wide'],
+  ] : [
+    ['Campo', normalizeUpper(row.campo || '—')],
+    ['Código do campo', normalizeCode(row.codigo_campo) || '—'],
+    ['Período', `${formatDate(row.dt_inicial || row.dt_final)}${row.dt_final && row.dt_inicial && row.dt_final !== row.dt_inicial ? ` a ${formatDate(row.dt_final)}` : ''}`],
+    ['DEPA', normalizeUpper(row.depa || '—')],
+    ['Setor', normalizeUpper(row.setor || '—')],
+    ['Ano', row.ano || '—'],
+    ['Avaliação', `${getAssessmentNumber(row.avaliacao) || '—'}ª`],
+    ['Total de lotes', formatInteger(row.total_lotes)],
+    ['Emissores', formatInteger(row.emissores)],
+    ['CUC (%)', <span className={`cuc-home__metric-value is-${getMetricTone('cuc', row.cuc)} cuc-home__details-metric`}>{formatMetric(row.cuc, 2)}%</span>],
+    ['Entupidos', formatInteger(row.entupido)],
+    ['Entup. (%)', <span className={`cuc-home__metric-value is-${getMetricTone('entupimento', row.entup_percentual)} cuc-home__details-metric`}>{formatMetric(row.entup_percentual, 2)}%</span>],
+    ['Vazão (L/h)', <span className={`cuc-home__metric-value is-${getMetricTone('vazao', row.vazao)} cuc-home__details-metric`}>{formatMetric(row.vazao, 2)}</span>],
+  ];
+
+  return (
+    <div
+      className="cuc-home__modal-backdrop cuc-home__details-backdrop"
+      onMouseDown={(event) => event.target === event.currentTarget && onClose()}
+    >
+      <section className={`cuc-home__details-modal ${isRequest ? 'is-request' : 'is-realized'}`} role="dialog" aria-modal="true" aria-labelledby="cuc-details-title">
+        <header className="cuc-home__details-head">
+          <div>
+            <h2 id="cuc-details-title">{isRequest ? 'Detalhes da solicitação' : 'Detalhes da avaliação CUC'}</h2>
+            <p>{normalizeUpper(row.campo || (isRequest ? row.codigo : row.codigo_campo))}</p>
+          </div>
+          <button type="button" onClick={onClose} aria-label="Fechar detalhes">×</button>
+        </header>
+        <div className="cuc-home__details-grid">
+          {items.map(([label, value, extraClass]) => (
+            <div className={`cuc-home__details-item ${extraClass || ''}`} key={label}>
+              <span>{label}</span>
+              <strong>{value}</strong>
+            </div>
+          ))}
+        </div>
+        <footer className="cuc-home__details-actions">
+          <button type="button" onClick={onClose}>FECHAR</button>
+        </footer>
+      </section>
+    </div>
+  );
+}
+
 export default function CUCHome() {
   const [activeTab, setActiveTab] = useState('solicitado');
   const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
@@ -526,14 +676,14 @@ export default function CUCHome() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
   const [requestModalOpen, setRequestModalOpen] = useState(false);
+  const [fieldFilter, setFieldFilter] = useState('');
+  const [detailsModal, setDetailsModal] = useState(null);
 
   const loadDashboard = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
     else setLoading(true);
     setError('');
-    setNotice('');
 
     try {
       const [evaluationRows, requestRows, fieldRows] = await Promise.all([
@@ -595,7 +745,7 @@ export default function CUCHome() {
   }, [evaluations, requests]);
 
   // Índices em memória para consultar histórico e solicitações em O(1) por campo/ano.
-  // A View é carregada da avaliação mais recente para a mais antiga.
+  // A base de avaliações é carregada da avaliação mais recente para a mais antiga.
   const evaluationIndexes = useMemo(() => buildEvaluationIndexes(evaluations), [evaluations]);
   const requestIndex = useMemo(() => buildRequestIndex(requests), [requests]);
 
@@ -604,12 +754,29 @@ export default function CUCHome() {
     [evaluations, selectedYear]
   );
 
-  // A aba Solicitado mostra apenas pedidos ainda não encontrados na View.
-  // Quando ano + número da avaliação aparecem na View, o pedido some automaticamente.
+  // A aba Solicitações mostra apenas pedidos ainda não encontrados no histórico.
+  // Quando ano + número da avaliação aparecem no histórico, o pedido some automaticamente.
   const requestRows = useMemo(() => requests
     .filter((request) => getRequestStatus(request, evaluationIndexes) === 'SOLICITADO')
     .map((request) => ({ ...request, situacao_calculada: 'SOLICITADO' })),
   [requests, evaluationIndexes]);
+
+  const filteredRequestRows = useMemo(() => requestRows
+    .filter((row) => matchesFieldSearch(
+      fieldFilter, row.codigo, row.campo, row.depa, row.setor, row.ano, row.numero_avaliacao
+    ))
+    .sort((a, b) => {
+      const dateA = parseDate(a.data_liberacao)?.getTime();
+      const dateB = parseDate(b.data_liberacao)?.getTime();
+      if (dateA == null && dateB == null) return 0;
+      if (dateA == null) return 1;
+      if (dateB == null) return -1;
+      return dateA - dateB;
+    }), [requestRows, fieldFilter]);
+
+  const filteredRealizedForYear = useMemo(() => realizedForYear.filter((row) => matchesFieldSearch(
+    fieldFilter, row.codigo_campo, row.campo, row.depa, row.setor, row.ano, row.avaliacao
+  )), [realizedForYear, fieldFilter]);
 
   const pendingGroups = useMemo(() => {
     const previouslyEvaluated = [];
@@ -620,7 +787,7 @@ export default function CUCHome() {
       const completedThisYear = evaluationIndexes.byCodeYear.get(getRequestKey(code, selectedYear)) || EMPTY_SET;
 
       // A aba Pendente contém todos os campos de gotejamento sem nenhuma
-      // avaliação registrada na View no ano selecionado. A quantidade de
+      // avaliação registrada no histórico no ano selecionado. A quantidade de
       // avaliações por ano não é limitada a duas.
       if (completedThisYear.size > 0) return;
 
@@ -647,18 +814,29 @@ export default function CUCHome() {
     };
   }, [dripFields, evaluationIndexes, requestIndex, selectedYear]);
 
-  const counts = useMemo(() => ({
-    requested: requestRows.length,
-  }), [requestRows]);
+  const filteredPendingGroups = useMemo(() => ({
+    previouslyEvaluated: pendingGroups.previouslyEvaluated.filter((field) => matchesFieldSearch(
+      fieldFilter, field.cod_campo, field.descricao, field.regiao_agricola, field.setor
+    )),
+    neverEvaluated: pendingGroups.neverEvaluated.filter((field) => matchesFieldSearch(
+      fieldFilter, field.cod_campo, field.descricao, field.regiao_agricola, field.setor
+    )),
+  }), [pendingGroups, fieldFilter]);
 
   const handleRequestCreated = async () => {
     setRequestModalOpen(false);
     setActiveTab('solicitado');
     await loadDashboard(true);
-    setNotice('SOLICITAÇÃO REGISTRADA COM SUCESSO. A SITUAÇÃO SERÁ ATUALIZADA QUANDO A AVALIAÇÃO APARECER NA VIEW.');
   };
 
   const selectedTab = TABS.find((tab) => tab.id === activeTab) || TABS[0];
+  const maxRequestDays = useMemo(
+    () => filteredRequestRows.reduce(
+      (max, item) => Math.max(max, getDaysSinceRelease(item.data_liberacao) ?? 0),
+      0
+    ),
+    [filteredRequestRows]
+  );
 
   const renderYearSelector = () => (
     <label className="cuc-home__year-selector">
@@ -670,8 +848,8 @@ export default function CUCHome() {
   );
 
   const renderRealizedTable = () => (
-    realizedForYear.length ? (
-      <div className="cuc-home__table-wrap">
+    filteredRealizedForYear.length ? (
+      <div className="cuc-home__table-wrap cuc-home__table-wrap--realized">
         <table className="cuc-home__table cuc-home__table--realized">
           <thead>
             <tr>
@@ -679,7 +857,7 @@ export default function CUCHome() {
               <th>CAMPO</th>
               <th>DEPA</th>
               <th>SETOR</th>
-              <th>AVAL.</th>
+              <th>AVALIAÇÃO</th>
               <th>LOTES</th>
               <th>EMISSORES</th>
               <th>CUC (%)</th>
@@ -689,13 +867,25 @@ export default function CUCHome() {
             </tr>
           </thead>
           <tbody>
-            {realizedForYear.map((row, index) => (
-              <tr key={`${row.codigo_campo}-${row.ano}-${row.avaliacao}-${row.dt_final}-${index}`}>
+            {filteredRealizedForYear.map((row, index) => (
+              <tr
+                key={`${row.codigo_campo}-${row.ano}-${row.avaliacao}-${row.dt_final}-${index}`}
+                className="cuc-home__interactive-row"
+                tabIndex={0}
+                onClick={() => setDetailsModal({ type: 'realized', row })}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault();
+                    setDetailsModal({ type: 'realized', row });
+                  }
+                }}
+                aria-label={`Ver detalhes da avaliação do campo ${row.campo || row.codigo_campo}`}
+              >
                 <td className="is-date">
                   <strong>{formatDate(row.dt_final || row.dt_inicial)}</strong>
                   {row.dt_inicial && row.dt_final && row.dt_inicial !== row.dt_final && <small>{formatDate(row.dt_inicial)} a {formatDate(row.dt_final)}</small>}
                 </td>
-                <td className="is-field"><strong>{normalizeCode(row.codigo_campo)} — {normalizeUpper(row.campo)}</strong></td>
+                <td className="is-field"><strong>{normalizeUpper(row.campo || '—')}</strong></td>
                 <td>{normalizeUpper(row.depa || '—')}</td>
                 <td>{normalizeUpper(row.setor || '—')}</td>
                 <td className="is-assessment">{getAssessmentNumber(row.avaliacao) || '—'}ª</td>
@@ -723,7 +913,10 @@ export default function CUCHome() {
         </table>
       </div>
     ) : (
-      <EmptyState title={`NENHUMA AVALIAÇÃO EM ${selectedYear}`} description="Não há registros na View CUC para o ano selecionado." />
+      <EmptyState
+        title={fieldFilter.trim() ? 'NENHUMA AVALIAÇÃO ENCONTRADA' : `NENHUMA AVALIAÇÃO EM ${selectedYear}`}
+        description={fieldFilter.trim() ? 'Não há campos que correspondam à pesquisa.' : 'Não há avaliações registradas para o ano selecionado.'}
+      />
     )
   );
 
@@ -749,7 +942,7 @@ export default function CUCHome() {
             return (
               <tr key={normalizeCode(field.cod_campo)}>
                 <td className="is-field">
-                  <strong>{normalizeCode(field.cod_campo)} — {normalizeUpper(field.descricao)}</strong>
+                  <strong>{normalizeUpper(field.descricao)}</strong>
                   <small>{normalizeUpper(field.regiao_agricola || '—')} · {normalizeUpper(field.setor || '—')}</small>
                 </td>
                 <td>{formatMonthYear(history?.dt_final || history?.dt_inicial)}</td>
@@ -783,7 +976,9 @@ export default function CUCHome() {
       </table>
     </div>
   ) : (
-    <div className="cuc-home__group-empty">TODOS OS CAMPOS COM HISTÓRICO JÁ POSSUEM AVALIAÇÃO REGISTRADA EM {selectedYear}.</div>
+    <div className="cuc-home__group-empty">
+      {fieldFilter.trim() ? 'NENHUM CAMPO COM HISTÓRICO CORRESPONDE À PESQUISA.' : `TODOS OS CAMPOS COM HISTÓRICO JÁ POSSUEM AVALIAÇÃO REGISTRADA EM ${selectedYear}.`}
+    </div>
   );
 
   const renderNeverEvaluatedTable = (rows) => rows.length ? (
@@ -804,7 +999,7 @@ export default function CUCHome() {
             const request = state.pendingRequest;
             return (
               <tr key={normalizeCode(field.cod_campo)}>
-                <td className="is-field"><strong>{normalizeCode(field.cod_campo)} — {normalizeUpper(field.descricao)}</strong></td>
+                <td className="is-field"><strong>{normalizeUpper(field.descricao)}</strong></td>
                 <td>{normalizeUpper(field.regiao_agricola || '—')}</td>
                 <td>{normalizeUpper(field.setor || '—')}</td>
                 <td className="is-assessment">{state.nextNumber ? `${state.nextNumber}ª` : '1ª'}</td>
@@ -822,7 +1017,9 @@ export default function CUCHome() {
       </table>
     </div>
   ) : (
-    <div className="cuc-home__group-empty">TODOS OS CAMPOS DE GOTEJAMENTO POSSUEM HISTÓRICO DE AVALIAÇÃO.</div>
+    <div className="cuc-home__group-empty">
+      {fieldFilter.trim() ? 'NENHUM CAMPO SEM HISTÓRICO CORRESPONDE À PESQUISA.' : 'TODOS OS CAMPOS DE GOTEJAMENTO POSSUEM HISTÓRICO DE AVALIAÇÃO.'}
+    </div>
   );
 
   const renderPreviousHistoryMobile = (rows) => rows.length ? (
@@ -835,8 +1032,8 @@ export default function CUCHome() {
           <article className="cuc-home__pending-mobile-item" key={normalizeCode(field.cod_campo)}>
             <div className="cuc-home__pending-mobile-item-head">
               <div>
-                <strong>{normalizeCode(field.cod_campo)} — {normalizeUpper(field.descricao)}</strong>
-                <small>{normalizeUpper(field.regiao_agricola || '—')} · {normalizeUpper(field.setor || '—')}</small>
+                <strong>{normalizeUpper(field.descricao)}</strong>
+                <small>{normalizeUpper(field.regiao_agricola || 'DEPA NÃO INFORMADA')} · {normalizeUpper(field.setor || 'SETOR NÃO INFORMADO')}</small>
               </div>
               <span>{state.nextNumber}ª AVAL.</span>
             </div>
@@ -846,11 +1043,11 @@ export default function CUCHome() {
                 <strong>{formatMonthYear(history?.dt_final || history?.dt_inicial)}</strong>
               </div>
               <div>
-                <small>CUC</small>
+                <small>CUC (%)</small>
                 <strong className={`is-${getMetricTone('cuc', history?.cuc)}`}>{formatMetric(history?.cuc, 2)}%</strong>
               </div>
               <div>
-                <small>ENTUP.</small>
+                <small>ENTUP. (%)</small>
                 <strong className={`is-${getMetricTone('entupimento', history?.entup_percentual)}`}>{formatMetric(history?.entup_percentual, 2)}%</strong>
               </div>
               <div>
@@ -860,17 +1057,20 @@ export default function CUCHome() {
             </div>
             <div className="cuc-home__pending-mobile-request">
               {request ? (
-                <span className="cuc-home__request-cell is-requested">SOLICITADO · {formatDate(request.data_liberacao)}</span>
+                <span className="cuc-home__request-cell is-requested">SOLICITADO · LIBERAÇÃO {formatDate(request.data_liberacao)}</span>
               ) : (
                 <span className="cuc-home__request-cell is-open">AGUARDANDO SOLICITAÇÃO</span>
               )}
+              <span className="cuc-home__pending-mobile-footnote">Sem avaliação registrada em {selectedYear}</span>
             </div>
           </article>
         );
       })}
     </div>
   ) : (
-    <div className="cuc-home__group-empty">TODOS OS CAMPOS COM HISTÓRICO JÁ POSSUEM AVALIAÇÃO EM {selectedYear}.</div>
+    <div className="cuc-home__group-empty">
+      {fieldFilter.trim() ? 'NENHUM CAMPO COM HISTÓRICO CORRESPONDE À PESQUISA.' : `TODOS OS CAMPOS COM HISTÓRICO JÁ POSSUEM AVALIAÇÃO EM ${selectedYear}.`}
+    </div>
   );
 
   const renderNeverEvaluatedMobile = (rows) => rows.length ? (
@@ -882,25 +1082,30 @@ export default function CUCHome() {
           <article className="cuc-home__pending-mobile-item is-new" key={normalizeCode(field.cod_campo)}>
             <div className="cuc-home__pending-mobile-item-head">
               <div>
-                <strong>{normalizeCode(field.cod_campo)} — {normalizeUpper(field.descricao)}</strong>
-                <small>{normalizeUpper(field.regiao_agricola || '—')} · {normalizeUpper(field.setor || '—')}</small>
+                <strong>{normalizeUpper(field.descricao)}</strong>
+                <small>{normalizeUpper(field.regiao_agricola || 'DEPA NÃO INFORMADA')} · {normalizeUpper(field.setor || 'SETOR NÃO INFORMADO')}</small>
               </div>
               <span>{state.nextNumber || 1}ª AVAL.</span>
             </div>
+            <div className="cuc-home__pending-first-assessment">
+              <span>Primeira avaliação CUC</span>
+              <strong>Sem avaliações anteriores</strong>
+            </div>
             <div className="cuc-home__pending-mobile-request">
               {request ? (
-                <span className="cuc-home__request-cell is-requested">SOLICITADO · {formatDate(request.data_liberacao)}</span>
+                <span className="cuc-home__request-cell is-requested">SOLICITADO · LIBERAÇÃO {formatDate(request.data_liberacao)}</span>
               ) : (
                 <span className="cuc-home__request-cell is-open">SEM SOLICITAÇÃO</span>
               )}
-              <small>NENHUMA AVALIAÇÃO ENCONTRADA NA VIEW</small>
             </div>
           </article>
         );
       })}
     </div>
   ) : (
-    <div className="cuc-home__group-empty">TODOS OS CAMPOS DE GOTEJAMENTO POSSUEM HISTÓRICO DE AVALIAÇÃO.</div>
+    <div className="cuc-home__group-empty">
+      {fieldFilter.trim() ? 'NENHUM CAMPO SEM HISTÓRICO CORRESPONDE À PESQUISA.' : 'TODOS OS CAMPOS DE GOTEJAMENTO POSSUEM HISTÓRICO DE AVALIAÇÃO.'}
+    </div>
   );
 
   return (
@@ -908,38 +1113,46 @@ export default function CUCHome() {
       <CUCHeader />
 
       <main className="cuc-home__main">
-        <section className="cuc-home__intro">
-          <div>
-            <span className="cuc-home__eyebrow">GESTÃO DA QUALIDADE AGRÍCOLA</span>
-            <h1>Acompanhamento CUC</h1>
-            <p>Solicitações, avaliações realizadas e campos pendentes de avaliação.</p>
-          </div>
-          <button type="button" className="cuc-home__request-button" onClick={() => setRequestModalOpen(true)}>
-            <span aria-hidden="true">+</span> SOLICITAR
-          </button>
-        </section>
+        <div className="cuc-home__topbar">
+          <nav className="cuc-home__tabs" role="tablist" aria-label="Abas do CUC">
+            {TABS.map((tab) => {
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  id={`cuc-tab-${tab.id}`}
+                  type="button"
+                  role="tab"
+                  className={`cuc-home__tab ${isActive ? 'is-active' : ''}`}
+                  aria-selected={isActive}
+                  aria-controls="cuc-tab-panel"
+                  tabIndex={isActive ? 0 : -1}
+                  onClick={() => setActiveTab(tab.id)}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </nav>
 
-        <nav className="cuc-home__tabs" role="tablist" aria-label="Visões do CUC">
-          {TABS.map((tab) => {
-            const isActive = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                id={`cuc-tab-${tab.id}`}
-                type="button"
-                role="tab"
-                className={`cuc-home__tab ${isActive ? 'is-active' : ''}`}
-                aria-selected={isActive}
-                aria-controls="cuc-tab-panel"
-                tabIndex={isActive ? 0 : -1}
-                onClick={() => setActiveTab(tab.id)}
-              >
-                <span className="cuc-home__tab-indicator" aria-hidden="true" />
-                {tab.label}
-              </button>
-            );
-          })}
-        </nav>
+          <label className="cuc-home__global-search">
+            <span className="cuc-home__global-search-icon" aria-hidden="true">⌕</span>
+            <input
+              type="text"
+              value={fieldFilter}
+              onChange={(event) => setFieldFilter(event.target.value)}
+              placeholder="Pesquisar campo ou código..."
+              aria-label="Pesquisar campos em todas as abas"
+            />
+            {fieldFilter && (
+              <button type="button" onClick={() => setFieldFilter('')} aria-label="Limpar pesquisa">×</button>
+            )}
+          </label>
+
+          <button type="button" className="cuc-home__request-button" onClick={() => setRequestModalOpen(true)}>
+            <span aria-hidden="true">+</span> Solicitar
+          </button>
+        </div>
 
         <section
           id="cuc-tab-panel"
@@ -949,9 +1162,16 @@ export default function CUCHome() {
           tabIndex={0}
         >
           <header className="cuc-home__workspace-head">
-            <div>
-              <span>{selectedTab.eyebrow}</span>
-              <h2>{selectedTab.title}</h2>
+            <div className="cuc-home__workspace-title">
+              <h2>
+                {activeTab === 'solicitado' ? (
+                  <>Solicitações: <strong>{filteredRequestRows.length}</strong></>
+                ) : activeTab === 'realizado' ? (
+                  <>Avaliações Realizadas: <strong>{filteredRealizedForYear.length}</strong></>
+                ) : (
+                  selectedTab.title
+                )}
+              </h2>
             </div>
             <div className="cuc-home__workspace-tools">
               {activeTab !== 'solicitado' && renderYearSelector()}
@@ -961,7 +1181,6 @@ export default function CUCHome() {
             </div>
           </header>
 
-          {notice && <div className="cuc-home__notice" role="status">{notice}</div>}
 
           {loading ? (
             <div className="cuc-home__loading"><span className="cuc-home__spinner" /><strong>CARREGANDO DADOS DO CUC...</strong></div>
@@ -975,55 +1194,73 @@ export default function CUCHome() {
             <>
               {activeTab === 'solicitado' && (
                 <>
-                  <div className="cuc-home__table-summary">
-                    <span>{counts.requested} SOLICITAÇÕES EM ABERTO</span>
-                    <span>O PEDIDO É REMOVIDO QUANDO A AVALIAÇÃO APARECE NA VIEW CUC</span>
-                  </div>
-                  {requestRows.length ? (
-                    <div className="cuc-home__table-wrap">
+                  {filteredRequestRows.length ? (
+                    <div className="cuc-home__table-wrap cuc-home__table-wrap--requests">
                       <table className="cuc-home__table cuc-home__table--requests">
                         <thead>
                           <tr>
-                            <th>CRIADO EM</th>
                             <th>CAMPO</th>
                             <th>DEPA</th>
                             <th>SETOR</th>
+                            <th>LIBERADO</th>
+                            <th>DIAS</th>
                             <th>ANO</th>
-                            <th>AVAL.</th>
-                            <th>DISPONÍVEL EM</th>
+                            <th>AV.</th>
                             <th>SITUAÇÃO</th>
                             <th>OBSERVAÇÃO</th>
                           </tr>
                         </thead>
                         <tbody>
-                          {requestRows.map((row) => (
-                            <tr key={row.id || getRequestKey(row.codigo, row.ano)}>
-                              <td className="is-date">{formatDate(row.criado_em, true)}</td>
-                              <td className="is-field"><strong>{normalizeCode(row.codigo)} — {normalizeUpper(row.campo)}</strong></td>
-                              <td>{normalizeUpper(row.depa || '—')}</td>
-                              <td>{normalizeUpper(row.setor || '—')}</td>
-                              <td>{row.ano}</td>
-                              <td className="is-assessment">{Number(row.numero_avaliacao)}ª</td>
-                              <td>{formatDate(row.data_liberacao)}</td>
-                              <td><CUCStatus status={row.situacao_calculada} /></td>
-                              <td className="is-observation" title={row.observacao_inicial || ''}>{normalizeText(row.observacao_inicial) || '—'}</td>
-                            </tr>
-                          ))}
+                          {filteredRequestRows.map((row) => {
+                            const days = getDaysSinceRelease(row.data_liberacao);
+                            return (
+                              <tr
+                                key={row.id || getRequestKey(row.codigo, row.ano)}
+                                className="cuc-home__interactive-row"
+                                tabIndex={0}
+                                onClick={() => setDetailsModal({ type: 'request', row })}
+                                onKeyDown={(event) => {
+                                  if (event.key === 'Enter' || event.key === ' ') {
+                                    event.preventDefault();
+                                    setDetailsModal({ type: 'request', row });
+                                  }
+                                }}
+                                aria-label={`Ver detalhes da solicitação do campo ${row.campo || row.codigo}`}
+                              >
+                                <td className="is-field"><strong>{normalizeUpper(row.campo || '—')}</strong></td>
+                                <td>{normalizeUpper(row.depa || '—')}</td>
+                                <td>{normalizeUpper(row.setor || '—')}</td>
+                                <td>{formatDate(row.data_liberacao)}</td>
+                                <td>
+                                  <span
+                                    className="cuc-home__days-value"
+                                    style={getDaysBadgeStyle(days, maxRequestDays, filteredRequestRows.length)}
+                                    title={days == null ? 'Data de liberação não informada' : `${days} dia(s) desde a liberação`}
+                                  >
+                                    {days == null ? '—' : days}
+                                  </span>
+                                </td>
+                                <td>{row.ano}</td>
+                                <td className="is-assessment">{Number(row.numero_avaliacao)}ª</td>
+                                <td><CUCStatus status={row.situacao_calculada} /></td>
+                                <td className="is-observation" title={row.observacao_inicial || ''}>{normalizeText(row.observacao_inicial) || '—'}</td>
+                              </tr>
+                            );
+                          })}
                         </tbody>
                       </table>
                     </div>
                   ) : (
-                    <EmptyState title="NENHUMA SOLICITAÇÃO REGISTRADA" description="Use o botão Solicitar para programar uma avaliação CUC." />
+                    <EmptyState
+                      title={fieldFilter.trim() ? 'NENHUMA SOLICITAÇÃO ENCONTRADA' : 'NENHUMA SOLICITAÇÃO REGISTRADA'}
+                      description={fieldFilter.trim() ? 'Não há solicitações para o campo ou código pesquisado.' : 'Use o botão Solicitar para programar uma avaliação CUC.'}
+                    />
                   )}
                 </>
               )}
 
               {activeTab === 'realizado' && (
                 <>
-                  <div className="cuc-home__table-summary">
-                    <span>{realizedForYear.length} AVALIAÇÕES ENCONTRADAS</span>
-                    <span>ORDENADO PELA DATA MAIS RECENTE</span>
-                  </div>
                   {renderRealizedTable()}
                 </>
               )}
@@ -1040,9 +1277,9 @@ export default function CUCHome() {
                             <p>Campos com histórico anterior, mas sem avaliação em {selectedYear}.</p>
                           </div>
                         </div>
-                        <strong>{pendingGroups.previouslyEvaluated.length}</strong>
+                        <strong>{filteredPendingGroups.previouslyEvaluated.length}</strong>
                       </header>
-                      {renderPreviousHistoryTable(pendingGroups.previouslyEvaluated)}
+                      {renderPreviousHistoryTable(filteredPendingGroups.previouslyEvaluated)}
                     </section>
 
                     <section className="cuc-home__pending-group">
@@ -1051,12 +1288,12 @@ export default function CUCHome() {
                           <span className="cuc-home__group-mark is-new">02</span>
                           <div>
                             <h3>Pendente de primeira avaliação</h3>
-                            <p>Campos de gotejamento sem histórico na View CUC.</p>
+                            <p>Campos de gotejamento sem avaliações anteriores.</p>
                           </div>
                         </div>
-                        <strong>{pendingGroups.neverEvaluated.length}</strong>
+                        <strong>{filteredPendingGroups.neverEvaluated.length}</strong>
                       </header>
-                      {renderNeverEvaluatedTable(pendingGroups.neverEvaluated)}
+                      {renderNeverEvaluatedTable(filteredPendingGroups.neverEvaluated)}
                     </section>
                   </div>
 
@@ -1068,10 +1305,10 @@ export default function CUCHome() {
                           <strong>Pendente avaliar no ano</strong>
                           <small>Com histórico, sem avaliação em {selectedYear}</small>
                         </span>
-                        <b>{pendingGroups.previouslyEvaluated.length}</b>
+                        <b>{filteredPendingGroups.previouslyEvaluated.length}</b>
                         <span className="cuc-home__pending-chevron" aria-hidden="true" />
                       </summary>
-                      {renderPreviousHistoryMobile(pendingGroups.previouslyEvaluated)}
+                      {renderPreviousHistoryMobile(filteredPendingGroups.previouslyEvaluated)}
                     </details>
 
                     <details className="cuc-home__pending-accordion">
@@ -1079,12 +1316,12 @@ export default function CUCHome() {
                         <span className="cuc-home__group-mark is-new">02</span>
                         <span className="cuc-home__pending-accordion-title">
                           <strong>Pendente de primeira avaliação</strong>
-                          <small>Sem histórico de avaliação na View</small>
+                          <small>Sem avaliações anteriores</small>
                         </span>
-                        <b>{pendingGroups.neverEvaluated.length}</b>
+                        <b>{filteredPendingGroups.neverEvaluated.length}</b>
                         <span className="cuc-home__pending-chevron" aria-hidden="true" />
                       </summary>
-                      {renderNeverEvaluatedMobile(pendingGroups.neverEvaluated)}
+                      {renderNeverEvaluatedMobile(filteredPendingGroups.neverEvaluated)}
                     </details>
                   </div>
                 </>
@@ -1093,10 +1330,6 @@ export default function CUCHome() {
           )}
         </section>
 
-        <footer className="cuc-home__footer">
-          <span>CUC · PAINEL DE ACOMPANHAMENTO</span>
-          <span>GESTÃO DA QUALIDADE AGRÍCOLA</span>
-        </footer>
       </main>
 
       {requestModalOpen && (
@@ -1105,6 +1338,13 @@ export default function CUCHome() {
           onCreated={handleRequestCreated}
           evaluationIndex={evaluationIndexes}
           requestIndex={requestIndex}
+        />
+      )}
+
+      {detailsModal && (
+        <CUCRecordModal
+          details={detailsModal}
+          onClose={() => setDetailsModal(null)}
         />
       )}
     </div>
